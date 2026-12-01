@@ -20,6 +20,7 @@ package org.jackhuang.hmcl.java;
 import org.jackhuang.hmcl.Metadata;
 import org.jackhuang.hmcl.util.io.JarUtils;
 import org.jackhuang.hmcl.util.platform.OperatingSystem;
+import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
@@ -30,7 +31,7 @@ import java.nio.file.Path;
 public final class BundledJava {
     /// Suggested location; selecting this mode does not download or install a runtime.
     public static final String DEFAULT_PATH = "runtime/java/bin/"
-            + (OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS ? "java.exe" : "java");
+            + (SystemInfo.CURRENT_OS == OperatingSystem.WINDOWS ? "java.exe" : "java");
 
     /// Utility class.
     private BundledJava() {

@@ -43,7 +43,7 @@ import org.jackhuang.hmcl.ui.construct.ComponentList;
 import org.jackhuang.hmcl.ui.construct.DialogCloseEvent;
 import org.jackhuang.hmcl.ui.construct.LineComponent;
 import org.jackhuang.hmcl.ui.construct.LineSelectButton;
-import org.jackhuang.hmcl.ui.construct.LineToggleButton;
+import org.jackhuang.hmcl.ui.construct.LineSwitch;
 import org.jackhuang.hmcl.ui.decorator.Decorator;
 import org.jackhuang.hmcl.upgrade.RemoteVersion;
 import org.jackhuang.hmcl.upgrade.UpdateChannel;
@@ -114,7 +114,7 @@ public final class LauncherUpdateUiSmoke {
         LineComponent row = (LineComponent) find(pane, "bf656-update-status");
         require(row.getTitle().equals(i18n("bf656.update.current_version", BF656Metadata.VERSION)), "Current BF656 version is missing");
         require(row.getSubtitle().equals(i18n("bf656.update.state.disabled")), "Disabled state leaks implementation details");
-        LineToggleButton reminder = (LineToggleButton) find(pane, "bf656-update-popup-reminder");
+        LineSwitch reminder = (LineSwitch) find(pane, "bf656-update-popup-reminder");
         require(!reminder.isSelected(), "Existing disabled-popup preference was not preserved");
         SettingsManager.settings().disableAutoShowUpdateDialogProperty().set(false);
         require(reminder.isSelected(), "External popup preference changes must reach the control");
@@ -132,7 +132,7 @@ public final class LauncherUpdateUiSmoke {
         LauncherUpdatePane pane = new LauncherUpdatePane(state, disablePopup, checks::incrementAndGet, installs::incrementAndGet);
         ButtonBase action = (ButtonBase) find(pane, "bf656-update-action");
         LineComponent row = (LineComponent) find(pane, "bf656-update-status");
-        LineToggleButton reminder = (LineToggleButton) find(pane, "bf656-update-popup-reminder");
+        LineSwitch reminder = (LineSwitch) find(pane, "bf656-update-popup-reminder");
         require(!reminder.isSelected(), "Legacy disabled-popup value must start unchecked");
         reminder.setSelected(true);
         require(!disablePopup.get(), "Enabling reminders must clear the legacy disable flag");

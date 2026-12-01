@@ -30,7 +30,7 @@ import org.jackhuang.hmcl.bf656.BF656Metadata;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.construct.ComponentList;
 import org.jackhuang.hmcl.ui.construct.LineComponent;
-import org.jackhuang.hmcl.ui.construct.LineToggleButton;
+import org.jackhuang.hmcl.ui.construct.LineSwitch;
 import org.jackhuang.hmcl.ui.main.LauncherUpdateStatus.State;
 import org.jackhuang.hmcl.upgrade.RemoteVersion;
 import org.jackhuang.hmcl.upgrade.UpdateChecker;
@@ -53,7 +53,7 @@ public final class LauncherUpdatePane extends ComponentList {
     /// Primary action: check, retry, update, or manual download as appropriate.
     private final JFXButton actionButton = new JFXButton();
     /// Positive-worded preference backed by the original inverse setting.
-    private final LineToggleButton popupReminder = new LineToggleButton();
+    private final LineSwitch popupReminder = new LineSwitch();
     /// Strong reference for the weak status subscription.
     private final ChangeListener<LauncherUpdateStatus> statusListener = (observable, oldValue, newValue) ->
             render(Objects.requireNonNull(newValue));
@@ -140,7 +140,7 @@ public final class LauncherUpdatePane extends ComponentList {
     private static final class UpdateRow extends LineComponent {
         /// Places the update action at the trailing edge of the version/status row.
         private UpdateRow(JFXButton action) {
-            setNode(IDX_TRAILING, action);
+            setTrailing(action);
         }
     }
 }

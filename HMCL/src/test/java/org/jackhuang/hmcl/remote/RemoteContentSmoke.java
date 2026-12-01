@@ -45,6 +45,7 @@ import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.DialogUtils;
 import org.jackhuang.hmcl.ui.construct.AdvancedListItem;
 import org.jackhuang.hmcl.ui.decorator.Decorator;
+import org.jackhuang.hmcl.util.i18n.I18n;
 import org.jackhuang.hmcl.util.i18n.SupportedLocale;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -91,7 +92,9 @@ public final class RemoteContentSmoke {
         System.setProperty("hmcl.home", state.resolve("user").toString());
         System.setProperty("hmcl.dir", state.resolve("local").toString());
         SettingsManager.init();
-        SettingsManager.settings().languageProperty().set(SupportedLocale.getLocaleByName("zh-Hans"));
+        var locale = SupportedLocale.getLocaleByName("zh-Hans");
+        SettingsManager.settings().languageProperty().set(locale);
+        I18n.setLocale(locale);
         SettingsManager.settings().animationDisabledProperty().set(true);
         Platform.startup(() -> Platform.setImplicitExit(false));
         var runtime = Launcher.class.getDeclaredMethod("initializeSettingsRuntime");

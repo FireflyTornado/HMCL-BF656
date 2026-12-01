@@ -38,9 +38,9 @@ import org.commonmark.ext.gfm.tables.TableBlock;
 import org.commonmark.ext.gfm.tables.TableCell;
 import org.commonmark.ext.gfm.tables.TableRow;
 import org.commonmark.node.*;
+import org.jackhuang.hmcl.image.ImageLoader;
+import org.jackhuang.hmcl.image.ImageLoaders;
 import org.jackhuang.hmcl.ui.FXUtils;
-import org.jackhuang.hmcl.ui.image.ImageLoader;
-import org.jackhuang.hmcl.ui.image.ImageUtils;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
@@ -209,13 +209,13 @@ public final class MarkdownView extends VBox {
             CompletableFuture.supplyAsync(() -> {
                 try (var input = Files.newInputStream(path)) {
                     String extension = resource.path().substring(resource.path().lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
-                    ImageLoader loader = switch (extension) {
-                        case "webp" -> ImageUtils.WEBP;
-                        case "apng" -> ImageUtils.APNG;
-                        case "png", "jpg", "jpeg", "gif", "bmp" -> ImageUtils.DEFAULT;
+                    ImageLoader<Image> loader = switch (extension) {
+                        case "webp" -> ImageLoaders.WEBP;
+                        case "apng" -> ImageLoaders.APNG;
+                        case "png", "jpg", "jpeg", "gif", "bmp" -> ImageLoaders.DEFAULT;
                         default -> throw new IOException("不支持的图片格式：" + extension);
                     };
-                    return loader.load(input, 1400, 0, true, true);
+                    return loader.load(input, resource.path(), 1400, 0, true, true);
                 } catch (Exception e) {
                     throw new java.util.concurrent.CompletionException(e);
                 }

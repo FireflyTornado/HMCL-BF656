@@ -22,7 +22,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import org.jackhuang.hmcl.util.Lang;
-import org.jackhuang.hmcl.util.ServerAddress;
+import org.jackhuang.hmcl.util.HostAndPort;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
@@ -141,16 +141,17 @@ final class MinecraftServerStatus {
         void run(String address, Function<String, @Nullable Attribute> lookupRecords) {
             try {
                 remainingMillis(deadline);
-                ServerAddress parsed = ServerAddress.parse(address.strip());
+                String source = address.strip();
+                HostAndPort parsed = HostAndPort.parse(source, DEFAULT_PORT);
                 String host = parsed.host().indexOf(':') >= 0 ? parsed.host() : IDN.toASCII(parsed.host());
-                int port = parsed.port() == -1 ? DEFAULT_PORT : parsed.port();
+                int port = parsed.port();
                 if (host.isBlank() || host.length() > 255 || port == 0)
                     throw new IOException("Invalid Minecraft server address");
 
-                ServerAddress original = new ServerAddress(host, port);
-                @Unmodifiable List<ServerAddress> redirected = parsed.port() == -1 && host.indexOf(':') < 0
+                HostAndPort original = new HostAndPort(host, port);
+                @Unmodifiable List<HostAndPort> redirected = source.indexOf(':') < 0
                         && !host.matches("[0-9.]+") ? selectSrvEndpoints(lookupRecords.apply(host)) : List.of();
-                @Unmodifiable List<ServerAddress> endpoints = redirected.isEmpty() ? List.of(original) : redirected;
+                @Unmodifiable List<HostAndPort> endpoints = redirected.isEmpty() ? List.of(original) : redirected;
                 if (endpoints.size() > 1) {
                     CompletableFuture.delayedExecutor(BACKUP_DELAY_MILLIS, TimeUnit.MILLISECONDS, Runnable::run)
                             .execute(() -> startBackup(original, endpoints));
@@ -162,7 +163,7 @@ final class MinecraftServerStatus {
         }
 
         /// Starts a second worker only if no valid status has arrived and an endpoint remains untried.
-        private void startBackup(ServerAddress original, @Unmodifiable List<ServerAddress> endpoints) {
+        private void startBackup(HostAndPort original, @Unmodifiable List<HostAndPort> endpoints) {
             synchronized (this) {
                 if (!canTry() || nextEndpoint >= endpoints.size())
                     return;
@@ -175,8 +176,8 @@ final class MinecraftServerStatus {
         }
 
         /// Takes a new endpoint immediately after a failure, sharing progress with the other worker.
-        private void tryEndpoints(ServerAddress original, @Unmodifiable List<ServerAddress> endpoints) {
-            @Nullable ServerAddress endpoint;
+        private void tryEndpoints(HostAndPort original, @Unmodifiable List<HostAndPort> endpoints) {
+            @Nullable HostAndPort endpoint;
             while ((endpoint = takeEndpoint(endpoints)) != null) {
                 try {
                     @Nullable Result result = probe(original, endpoint);
@@ -196,7 +197,7 @@ final class MinecraftServerStatus {
         }
 
         /// Assigns each endpoint to only one worker.
-        private synchronized @Nullable ServerAddress takeEndpoint(@Unmodifiable List<ServerAddress> endpoints) {
+        private synchronized @Nullable HostAndPort takeEndpoint(@Unmodifiable List<HostAndPort> endpoints) {
             return canTry() && nextEndpoint < endpoints.size() ? endpoints.get(nextEndpoint++) : null;
         }
 
@@ -246,7 +247,7 @@ final class MinecraftServerStatus {
         }
 
         /// Probes the endpoint using the saved address in the handshake.
-        private @Nullable Result probe(ServerAddress original, ServerAddress endpoint) throws IOException {
+        private @Nullable Result probe(HostAndPort original, HostAndPort endpoint) throws IOException {
             InetSocketAddress socketAddress = resolveAddress.apply(endpoint.host(), endpoint.port());
             Socket socket = new Socket();
             try (socket) {
@@ -274,7 +275,7 @@ final class MinecraftServerStatus {
     }
 
     /// Sends the handshake and status request, preserving the original virtual host across SRV redirects.
-    private static void writeStatusRequest(DataOutputStream output, ServerAddress original) throws IOException {
+    private static void writeStatusRequest(DataOutputStream output, HostAndPort original) throws IOException {
         ByteArrayOutputStream handshake = new ByteArrayOutputStream();
         DataOutputStream fields = new DataOutputStream(handshake);
         byte[] hostBytes = original.host().getBytes(StandardCharsets.UTF_8);
@@ -315,12 +316,12 @@ final class MinecraftServerStatus {
     }
 
     /// Keeps unique endpoints in the best priority group, preserving DNS answer order within it.
-    private static @Unmodifiable List<ServerAddress> selectSrvEndpoints(@Nullable Attribute records) {
+    private static @Unmodifiable List<HostAndPort> selectSrvEndpoints(@Nullable Attribute records) {
         if (records == null)
             return List.of();
 
         int bestPriority = Integer.MAX_VALUE;
-        Set<ServerAddress> endpoints = new LinkedHashSet<>();
+        Set<HostAndPort> endpoints = new LinkedHashSet<>();
         for (int i = 0; i < records.size(); i++) {
             try {
                 String[] fields = records.get(i).toString().strip().split("\\s+");
@@ -334,7 +335,7 @@ final class MinecraftServerStatus {
                     bestPriority = priority;
                     endpoints.clear();
                 }
-                endpoints.add(new ServerAddress(fields[3], port));
+                endpoints.add(new HostAndPort(fields[3], port));
             } catch (NamingException | NumberFormatException ignored) {
                 // A malformed entry does not hide other advertised endpoints.
             }

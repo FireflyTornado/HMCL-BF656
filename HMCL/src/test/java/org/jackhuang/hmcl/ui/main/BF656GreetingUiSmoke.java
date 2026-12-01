@@ -22,9 +22,9 @@ import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Scene;
 import javafx.scene.control.Label;
+import javafx.scene.layout.BorderPane;
 import javafx.scene.image.WritableImage;
 import javafx.scene.layout.StackPane;
-import javafx.scene.layout.VBox;
 import javafx.scene.text.Text;
 import org.jackhuang.hmcl.bf656.BF656Greeting;
 import org.jackhuang.hmcl.setting.Accounts;
@@ -186,10 +186,11 @@ public final class BF656GreetingUiSmoke {
         RootPage root = new RootPage();
         StackPane surface = new StackPane(root);
         snapshot(surface, 920, 640, output.resolve("home-no-account.png"));
-        require(root.getLeft().getChildren().get(0) instanceof BF656GreetingPane, "Greeting must be above the account menu");
-        require(root.getLeft().getChildren().get(1) instanceof AdvancedListBox, "Existing sidebar menus must follow the greeting");
-        BF656GreetingPane pane = (BF656GreetingPane) root.getLeft().getChildren().get(0);
-        AdvancedListBox menus = (AdvancedListBox) root.getLeft().getChildren().get(1);
+        BorderPane sidebar = (BorderPane) root.getLeft();
+        require(sidebar.getTop() instanceof BF656GreetingPane, "Greeting must be above the account menu");
+        AdvancedListBox menus = root.getSidebar();
+        require(sidebar.getCenter() == menus, "Existing sidebar menus must follow the greeting");
+        BF656GreetingPane pane = (BF656GreetingPane) sidebar.getTop();
         require(label(pane).getText().replace("\n", "").equals("欢迎游玩Battlefield 656！"), "Root sidebar must handle a missing account");
         requireLinesFit(label(pane));
         double menuY = menus.getLayoutY();
@@ -207,7 +208,9 @@ public final class BF656GreetingUiSmoke {
         snapshot(surface, 640, 480, output.resolve("home-long-nickname-compact.png"));
         require(label(pane).getText().contains("…"), "Long selected profile names must be shortened");
         require(menus.getLayoutY() == menuY, "Changing line count must not move the account/menu area");
-        require(VBox.getVgrow(menus) == javafx.scene.layout.Priority.ALWAYS, "Menus must use the remaining sidebar height");
+        double sidebarBottom = sidebar.getHeight() - sidebar.getInsets().getBottom();
+        require(Math.abs(menus.getLayoutY() + menus.getHeight() - sidebarBottom) <= 1,
+                "Menus must use the remaining sidebar height");
         requireLinesFit(label(pane));
 
         SettingsManager.settings().themeBrightnessModeProperty().set("dark");
