@@ -20,6 +20,7 @@ package org.jackhuang.hmcl.bf656;
 import javafx.stage.Stage;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.util.platform.OperatingSystem;
+import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Unmodifiable;
 
@@ -52,7 +53,7 @@ public final class BF656Icons {
 
     /// Adds custom application icons at multiple resolutions to a launcher window.
     public static void setWindowIcons(Stage stage) {
-        for (String resource : windowResources(OperatingSystem.CURRENT_OS)) {
+        for (String resource : windowResources(SystemInfo.CURRENT_OS)) {
             stage.getIcons().add(FXUtils.newBuiltinImage(resource));
         }
     }

@@ -81,3 +81,6 @@ language-subtag-registry
 # BF656 update private keys and local encrypted recovery copies.
 *.pk8
 *.pk8.dpapi
+
+# Kotlin
+.kotlin

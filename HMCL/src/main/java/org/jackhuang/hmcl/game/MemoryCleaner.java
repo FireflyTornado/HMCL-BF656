@@ -76,9 +76,9 @@ public final class MemoryCleaner {
 
     /// Whether this build can run its packaged Windows 10/11 x64 helper.
     public static boolean isSupported() {
-        return OperatingSystem.CURRENT_OS == OperatingSystem.WINDOWS
-                && Architecture.SYSTEM_ARCH == Architecture.X86_64
-                && Architecture.CURRENT_ARCH == Architecture.X86_64
+        return SystemInfo.CURRENT_OS == OperatingSystem.WINDOWS
+                && SystemInfo.SYSTEM_ARCH == Architecture.X86_64
+                && SystemInfo.CURRENT_ARCH == Architecture.X86_64
                 && NativeUtils.USE_JNA
                 && System.getProperty("os.version", "").startsWith("10.");
     }

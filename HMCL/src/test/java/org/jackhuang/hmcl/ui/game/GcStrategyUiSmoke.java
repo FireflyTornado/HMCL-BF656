@@ -75,6 +75,7 @@ public final class GcStrategyUiSmoke {
             System.setProperty("hmcl.dir", state.resolve("local").toString());
             Locale.setDefault(Locale.SIMPLIFIED_CHINESE);
             SettingsManager.init();
+            SettingsManager.settings().animationDisabledProperty().set(true);
             Platform.startup(() -> Platform.setImplicitExit(false));
             onFx(() -> {
                 var initialize = Launcher.class.getDeclaredMethod("initializeSettingsRuntime");

@@ -17,11 +17,9 @@
  */
 package org.jackhuang.hmcl.ui.main;
 
-import javafx.animation.Interpolator;
 import javafx.application.Platform;
 import javafx.scene.layout.StackPane;
 import javafx.stage.Stage;
-import javafx.util.Duration;
 import org.jackhuang.hmcl.bf656.BF656Greeting;
 import org.jackhuang.hmcl.setting.Accounts;
 import org.jackhuang.hmcl.setting.GameDirectoryManager;
@@ -251,7 +249,7 @@ public final class BF656GreetingLifecycleSmoke {
 
         /// Navigates using the production stack with animation disabled to isolate lifecycle ordering.
         private void openSettings() {
-            decorator.navigate(settings, ContainerAnimations.NONE, Duration.ZERO, Interpolator.LINEAR);
+            decorator.navigate(settings, ContainerAnimations.NONE);
         }
 
         /// Runs the exact atomic stage-swap implementation used by decoration changes, even on older JavaFX.

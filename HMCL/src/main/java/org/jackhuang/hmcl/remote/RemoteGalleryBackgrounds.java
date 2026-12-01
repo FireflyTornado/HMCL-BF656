@@ -22,7 +22,7 @@ import javafx.beans.property.ReadOnlyStringProperty;
 import javafx.beans.property.ReadOnlyStringWrapper;
 import javafx.scene.image.Image;
 import org.jackhuang.hmcl.theme.Themes;
-import org.jackhuang.hmcl.ui.FXUtils;
+import org.jackhuang.hmcl.image.ImageLoaders;
 import org.jackhuang.hmcl.util.CacheRepository;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -144,7 +144,7 @@ public final class RemoteGalleryBackgrounds {
         STATUS.set(session.status);
         long token = ++session.generation;
         session.sync = new RemoteGallerySync<>(session.repository, session.uri, (bytes, name) -> {
-            Image image = FXUtils.loadImage(new ByteArrayInputStream(bytes), name);
+            Image image = ImageLoaders.DEFAULT.load(new ByteArrayInputStream(bytes), name);
             if (image.isError() || image.getWidth() <= 0 || image.getHeight() <= 0)
                 throw new IOException("Invalid gallery background image");
             return image;
