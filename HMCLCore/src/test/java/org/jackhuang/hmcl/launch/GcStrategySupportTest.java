@@ -182,6 +182,19 @@ public final class GcStrategySupportTest {
         assertEquals(0, probes.get());
     }
 
+    /// Direct callers receive the entire tuned G1 argument bundle and keep their heap settings.
+    @Test
+    public void appliesTunedG1DefaultsToSuppliedCommand() throws IOException {
+        JavaRuntime runtime = java.util.Objects.requireNonNull(JavaRuntime.CURRENT_JAVA);
+        var options = new LaunchOptions.Builder().setJava(runtime).setGcStrategy(GcStrategy.TUNED_G1).create();
+        var command = new CommandBuilder().add("-Xmx6144m");
+
+        assertEquals(GcStrategy.TUNED_G1, GcStrategySupport.apply(command, options));
+        assertEquals(List.of("-Xmx6144m", "-XX:+UseG1GC", "-XX:G1MixedGCCountTarget=5",
+                "-XX:G1NewSizePercent=20", "-XX:G1ReservePercent=20", "-XX:MaxGCPauseMillis=50",
+                "-XX:G1HeapRegionSize=32m"), command.asList());
+    }
+
     /// The generated launch command uses HMCL's tuning defaults for tuned G1 and preserves the configured heap.
     @ParameterizedTest
     @ValueSource(strings = {"TUNED_G1", "G1", "DEFAULT"})
