@@ -23,6 +23,7 @@ import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import org.jackhuang.hmcl.util.Lang;
 import org.jackhuang.hmcl.util.HostAndPort;
+import org.jackhuang.hmcl.util.ServerAddress;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
@@ -62,8 +63,6 @@ import java.util.function.Function;
 /// Queries Minecraft Java Edition servers using the status handshake and Ping/Pong.
 @NotNullByDefault
 final class MinecraftServerStatus {
-    /// Default port for addresses without a port or an SRV record.
-    private static final int DEFAULT_PORT = 25565;
     /// TCP connection and read timeout in milliseconds.
     private static final int TIMEOUT_MILLIS = 3000;
     /// Total time available for DNS lookup, the status exchange and Ping/Pong.
@@ -141,15 +140,15 @@ final class MinecraftServerStatus {
         void run(String address, Function<String, @Nullable Attribute> lookupRecords) {
             try {
                 remainingMillis(deadline);
-                String source = address.strip();
-                HostAndPort parsed = HostAndPort.parse(source, DEFAULT_PORT);
+                ServerAddress serverAddress = ServerAddress.parse(address.strip());
+                HostAndPort parsed = serverAddress.getHostAndPort();
                 String host = parsed.host().indexOf(':') >= 0 ? parsed.host() : IDN.toASCII(parsed.host());
                 int port = parsed.port();
                 if (host.isBlank() || host.length() > 255 || port == 0)
                     throw new IOException("Invalid Minecraft server address");
 
                 HostAndPort original = new HostAndPort(host, port);
-                @Unmodifiable List<HostAndPort> redirected = source.indexOf(':') < 0
+                @Unmodifiable List<HostAndPort> redirected = serverAddress.allowsSrvLookup()
                         && !host.matches("[0-9.]+") ? selectSrvEndpoints(lookupRecords.apply(host)) : List.of();
                 @Unmodifiable List<HostAndPort> endpoints = redirected.isEmpty() ? List.of(original) : redirected;
                 if (endpoints.size() > 1) {
