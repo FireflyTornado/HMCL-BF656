@@ -1,22 +1,19 @@
 import org.gradle.api.tasks.SourceSetContainer
 import org.gradle.api.tasks.bundling.Jar
 import org.jackhuang.hmcl.gradle.utils.OfficialBuildVerifier
-import java.util.Properties
 
 // Private key bytes are never registered as Gradle inputs or written to a build cache.
-val signingKeyLocation = System.getenv("HMCL_SIGNATURE_KEY")?.trim()?.takeIf { it.isNotEmpty() }
+val bf656SigningKeyLocation: Provider<String> by extra
+val signingKeyLocation = bf656SigningKeyLocation.orNull
 val signingPublicKey = file("src/main/resources/assets/hmcl_signature_publickey.der")
-val signingConfig = Properties().also { config ->
-    rootProject.file("config/bf656.properties").reader(Charsets.UTF_8).use { config.load(it) }
-}
-val updateRequiresSignature = !signingConfig.getProperty("update.url", "").isBlank()
+val bf656UpdateRequiresSignature: Boolean by extra
 
 val missingSigningKeyMessage = "BF656 signed release requires HMCL_SIGNATURE_KEY pointing to an external PKCS#8 DER private key"
 
 fun validateSigningKey() {
     val location = signingKeyLocation
     if (location == null) {
-        check(!updateRequiresSignature) { missingSigningKeyMessage }
+        check(!bf656UpdateRequiresSignature) { missingSigningKeyMessage }
         return
     }
     val privateFile = rootProject.file(location).canonicalFile

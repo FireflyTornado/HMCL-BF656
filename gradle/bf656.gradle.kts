@@ -10,18 +10,30 @@ import javax.imageio.ImageIO
 val bf656ConfigFile = rootProject.file("config/bf656.properties")
 val bf656Config = Properties()
 bf656ConfigFile.reader(Charsets.UTF_8).use { bf656Config.load(it) }
+val bf656SigningKeyLocation by extra(providers.environmentVariable("HMCL_SIGNATURE_KEY")
+    .map(String::trim)
+    .filter(String::isNotEmpty)
+    .map { rootProject.file(it).absolutePath })
+val unsignedCiBuild = providers.environmentVariable("GITHUB_ACTIONS").orNull == "true" && !bf656SigningKeyLocation.isPresent
+
 listOf("name", "fullName", "version").forEach { key ->
     require(!bf656Config.getProperty(key).isNullOrBlank()) {
         "Missing or blank '$key' in config/bf656.properties"
     }
 }
 
-// Use the independently maintained BF656 display name and version for every launcher artifact.
+// Keep CI artifacts distinct and compatible with the existing HMCL-* upload pattern.
+val ciSuffix = if (unsignedCiBuild) "-ci-${providers.environmentVariable("GITHUB_SHA").get().take(7).lowercase()}" else null
 listOf("jar", "shadowJar").forEach { taskName ->
     tasks.named<Jar>(taskName) {
-        archiveBaseName.set(bf656Config.getProperty("fullName").trim())
+        archiveBaseName.set(bf656Config.getProperty(if (unsignedCiBuild) "name" else "fullName").trim())
         archiveVersion.set(bf656Config.getProperty("version").trim())
-        archiveFileName.set("${archiveBaseName.get()} ${archiveVersion.get()}.${archiveExtension.get()}")
+        val fileName = if (ciSuffix != null) {
+            "${archiveBaseName.get()}-${archiveVersion.get()}$ciSuffix"
+        } else {
+            "${archiveBaseName.get()} ${archiveVersion.get()}"
+        }
+        archiveFileName.set("$fileName.${archiveExtension.get()}")
     }
 }
 
@@ -29,8 +41,8 @@ listOf("jar", "shadowJar").forEach { taskName ->
 require(bf656Config.getProperty("update.channel", "stable").trim() in listOf("stable", "dev", "nightly")) {
     "update.channel must be stable, dev, or nightly in config/bf656.properties"
 }
-listOf("update.url", "update.downloadUrl", "update.changelogUrl",
-    "project.url", "contact.qqGroupUrl", "contact.feedbackUrl", "author.url").forEach { key ->
+val updateUrlKeys = listOf("update.url", "update.downloadUrl", "update.changelogUrl")
+(updateUrlKeys + listOf("project.url", "contact.qqGroupUrl", "contact.feedbackUrl", "author.url")).forEach { key ->
     val url = bf656Config.getProperty(key, "").trim()
     if (url.isNotEmpty()) {
         val uri = URI(url)
@@ -43,8 +55,24 @@ listOf("update.url", "update.downloadUrl", "update.changelogUrl",
     }
 }
 
+// Derive both the packaged settings and the signing requirement from the same configuration.
+if (unsignedCiBuild) {
+    updateUrlKeys.forEach { bf656Config.setProperty(it, "") }
+}
+val bf656UpdateRequiresSignature by extra(!bf656Config.getProperty("update.url", "").isBlank())
+
+val packagedConfig = if (unsignedCiBuild) {
+    tasks.register<WriteProperties>("createBF656CiProperties") {
+        destinationFile.set(layout.buildDirectory.file("generated/bf656-ci/bf656.properties"))
+        encoding = "UTF-8"
+        bf656Config.stringPropertyNames().forEach { key -> property(key, bf656Config.getProperty(key)) }
+    }.flatMap { it.destinationFile }
+} else {
+    bf656ConfigFile
+}
+
 tasks.named<ProcessResources>("processResources") {
-    from(bf656ConfigFile) {
+    from(packagedConfig) {
         into("assets")
     }
 }
