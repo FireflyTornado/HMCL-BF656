@@ -667,14 +667,21 @@ public class PersonalizationPage extends StackPane {
             RadioChoiceList.TextChoice<BackgroundType> networkBackgroundOption =
                     new RadioChoiceList.TextChoice<>(i18n("launcher.background.network"), BackgroundType.NETWORK)
                             .setValidators(new URLValidator(true));
-            RadioChoiceList.TextChoice<BackgroundType> galleryBackgroundOption =
-                    new RadioChoiceList.TextChoice<>(i18n("launcher.background.gallery"), BackgroundType.REMOTE_GALLERY)
-                            .setValidators(new URLValidator(true));
-            galleryBackgroundOption.setTooltip(i18n("launcher.background.gallery.tooltip"));
             JFXButton galleryRefresh = FXUtils.newBorderButton(i18n("launcher.background.gallery.refresh"));
             galleryRefresh.setId("remote-gallery-refresh");
             galleryRefresh.setOnAction(event -> RemoteGalleryBackgrounds.refresh());
-            galleryBackgroundOption.setTrailing(galleryRefresh);
+            RadioChoiceList.TextChoice<BackgroundType> galleryBackgroundOption =
+                    new RadioChoiceList.TextChoice<>(i18n("launcher.background.gallery"), BackgroundType.REMOTE_GALLERY) {
+                        @Override
+                        protected Node createRightNode() {
+                            Node editor = super.createRightNode();
+                            HBox row = new HBox(8, editor, galleryRefresh);
+                            row.setAlignment(Pos.CENTER_LEFT);
+                            HBox.setHgrow(editor, Priority.ALWAYS);
+                            return row;
+                        }
+                    }.setValidators(new URLValidator(true));
+            galleryBackgroundOption.setTooltip(i18n("launcher.background.gallery.tooltip"));
             galleryBackgroundOption.getTextField().setPrefWidth(320);
             galleryBackgroundOption.getTextField().setMinWidth(120);
 

@@ -205,7 +205,13 @@ public class DefaultLauncher extends Launcher {
                 res.addUnstableDefault("UnlockDiagnosticVMOptions", true);
 
                 // Probe the selected game runtime; custom GC parameters take precedence over the strategy.
-                GcStrategySupport.apply(res, options);
+                if (GcStrategySupport.apply(res, options) == GcStrategy.TUNED_G1) {
+                    res.addUnstableDefault("G1MixedGCCountTarget", "5");
+                    res.addUnstableDefault("G1NewSizePercent", "20");
+                    res.addUnstableDefault("G1ReservePercent", "20");
+                    res.addUnstableDefault("MaxGCPauseMillis", "50");
+                    res.addUnstableDefault("G1HeapRegionSize", "32m");
+                }
 
                 res.addUnstableDefault("OmitStackTraceInFastThrow", false);
 
