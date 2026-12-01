@@ -4,6 +4,7 @@ package org.jackhuang.hmcl.gradle.utils;
 
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -11,10 +12,12 @@ import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.MessageDigest;
+import java.security.PrivateKey;
 import java.security.SecureRandom;
 import java.security.Signature;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
+import java.util.Arrays;
 import java.util.HexFormat;
 
 /// Checks whether a build has the pinned public key and its matching signing key.
@@ -45,24 +48,41 @@ public final class OfficialBuildVerifier {
                 return false;
             }
 
-            KeyFactory factory = KeyFactory.getInstance("RSA");
-            var publicKey = factory.generatePublic(new X509EncodedKeySpec(publicKeyBytes));
-            var privateKey = factory.generatePrivate(new PKCS8EncodedKeySpec(
-                    Files.readAllBytes(Path.of(privateKeyLocation))));
-            byte[] challenge = new byte[32];
-            new SecureRandom().nextBytes(challenge);
-
-            Signature signer = Signature.getInstance("SHA512withRSA");
-            signer.initSign(privateKey);
-            signer.update(challenge);
-            byte[] signature = signer.sign();
-
-            Signature verifier = Signature.getInstance("SHA512withRSA");
-            verifier.initVerify(publicKey);
-            verifier.update(challenge);
-            return verifier.verify(signature);
+            return matchesSigningKey(publicKeyBytes, Path.of(privateKeyLocation));
         } catch (IOException | GeneralSecurityException | IllegalArgumentException | SecurityException e) {
             return false;
         }
+    }
+
+    /// Checks whether a PKCS#8 signing key matches an X.509 public key using a random RSA challenge.
+    public static boolean matchesSigningKey(Path publicKeyFile, Path privateKeyFile)
+            throws IOException, GeneralSecurityException {
+        return matchesSigningKey(Files.readAllBytes(publicKeyFile), privateKeyFile);
+    }
+
+    /// Uses the caller's loaded public key so fingerprint and signature validation can use the same bytes.
+    private static boolean matchesSigningKey(byte @Unmodifiable [] publicKeyBytes, Path privateKeyFile)
+            throws IOException, GeneralSecurityException {
+        KeyFactory factory = KeyFactory.getInstance("RSA");
+        var publicKey = factory.generatePublic(new X509EncodedKeySpec(publicKeyBytes));
+        byte[] privateKeyBytes = Files.readAllBytes(privateKeyFile);
+        PrivateKey privateKey;
+        try {
+            privateKey = factory.generatePrivate(new PKCS8EncodedKeySpec(privateKeyBytes));
+        } finally {
+            Arrays.fill(privateKeyBytes, (byte) 0);
+        }
+
+        byte[] challenge = new byte[32];
+        new SecureRandom().nextBytes(challenge);
+        Signature signer = Signature.getInstance("SHA512withRSA");
+        signer.initSign(privateKey);
+        signer.update(challenge);
+        byte[] signature = signer.sign();
+
+        Signature verifier = Signature.getInstance("SHA512withRSA");
+        verifier.initVerify(publicKey);
+        verifier.update(challenge);
+        return verifier.verify(signature);
     }
 }

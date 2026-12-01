@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2021  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2021 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.ui.main;
 
 import com.google.gson.JsonElement;
@@ -23,6 +8,7 @@ import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import org.jackhuang.hmcl.util.Lang;
 import org.jackhuang.hmcl.util.HostAndPort;
+import org.jackhuang.hmcl.util.ServerAddress;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
@@ -62,8 +48,6 @@ import java.util.function.Function;
 /// Queries Minecraft Java Edition servers using the status handshake and Ping/Pong.
 @NotNullByDefault
 final class MinecraftServerStatus {
-    /// Default port for addresses without a port or an SRV record.
-    private static final int DEFAULT_PORT = 25565;
     /// TCP connection and read timeout in milliseconds.
     private static final int TIMEOUT_MILLIS = 3000;
     /// Total time available for DNS lookup, the status exchange and Ping/Pong.
@@ -141,15 +125,15 @@ final class MinecraftServerStatus {
         void run(String address, Function<String, @Nullable Attribute> lookupRecords) {
             try {
                 remainingMillis(deadline);
-                String source = address.strip();
-                HostAndPort parsed = HostAndPort.parse(source, DEFAULT_PORT);
+                ServerAddress serverAddress = ServerAddress.parse(address.strip());
+                HostAndPort parsed = serverAddress.getHostAndPort();
                 String host = parsed.host().indexOf(':') >= 0 ? parsed.host() : IDN.toASCII(parsed.host());
                 int port = parsed.port();
                 if (host.isBlank() || host.length() > 255 || port == 0)
                     throw new IOException("Invalid Minecraft server address");
 
                 HostAndPort original = new HostAndPort(host, port);
-                @Unmodifiable List<HostAndPort> redirected = source.indexOf(':') < 0
+                @Unmodifiable List<HostAndPort> redirected = serverAddress.allowsSrvLookup()
                         && !host.matches("[0-9.]+") ? selectSrvEndpoints(lookupRecords.apply(host)) : List.of();
                 @Unmodifiable List<HostAndPort> endpoints = redirected.isEmpty() ? List.of(original) : redirected;
                 if (endpoints.size() > 1) {

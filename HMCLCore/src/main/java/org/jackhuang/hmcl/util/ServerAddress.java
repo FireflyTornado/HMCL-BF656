@@ -20,25 +20,29 @@ public final class ServerAddress {
     private transient final @NotNull HostAndPort hostAndPort;
     private transient final @NotNull Map<String, String> queryProperties;
     private final boolean includeParameterContent;
+    /// Whether the address syntax omits a port separator and has no IPv6 literal.
+    private transient final boolean allowsSrvLookup;
 
     // original address.
     private final @NotNull String rawAddress;
 
+    /// Stores the parsed endpoint separately from connection parameters.
     private ServerAddress(
             @NotNull HostAndPort hostAndPort,
             @NotNull Map<String, String> queryProperties,
             boolean includeParameterContent,
+            boolean allowsSrvLookup,
             @NotNull String rawAddress
     ) {
         this.hostAndPort = hostAndPort;
         this.queryProperties = Collections.unmodifiableMap(queryProperties);
         this.includeParameterContent = includeParameterContent;
+        this.allowsSrvLookup = allowsSrvLookup;
         this.rawAddress = rawAddress;
     }
 
-    /**
-     * @throws IllegalArgumentException if the rawAddress is not a valid server address
-     */
+    /// Parses a saved server address, including optional connection parameters.
+    /// @throws IllegalArgumentException if the raw address is invalid
     public static @NotNull ServerAddress parse(@NotNull final String rawAddress) {
         boolean includeParameterContent = false;
         String input = rawAddress;
@@ -69,7 +73,8 @@ public final class ServerAddress {
                 input = input.substring(atEnd + 1);
             }
 
-            return new ServerAddress(HostAndPort.parse(input, DEFAULT_MINECRAFT_SERVER_PORT), queryProperties, includeParameterContent, rawAddress);
+            return new ServerAddress(HostAndPort.parse(input, DEFAULT_MINECRAFT_SERVER_PORT),
+                    queryProperties, includeParameterContent, input.indexOf(':') < 0, rawAddress);
         } catch (Exception e) {
             throw new IllegalArgumentException("Failed to parse URL " + rawAddress, e);
         }
@@ -81,6 +86,11 @@ public final class ServerAddress {
 
     public @NotNull HostAndPort getHostAndPort() {
         return hostAndPort;
+    }
+
+    /// Reports whether the address syntax permits SRV lookup, ignoring connection parameters.
+    public boolean allowsSrvLookup() {
+        return allowsSrvLookup;
     }
 
     public @NotNull Map<String, String> getQueryProperties() {

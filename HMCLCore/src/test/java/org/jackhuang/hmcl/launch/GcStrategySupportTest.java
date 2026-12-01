@@ -1,28 +1,16 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.launch;
 
-import org.jackhuang.hmcl.game.GcStrategy;
-import org.jackhuang.hmcl.game.LaunchOptions;
+import org.jackhuang.hmcl.auth.AuthInfo;
+import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.java.JavaRuntime;
 import org.jackhuang.hmcl.java.JavaInfo;
 import org.jackhuang.hmcl.util.platform.CommandBuilder;
+import org.jackhuang.hmcl.util.platform.OperatingSystem;
+import org.jackhuang.hmcl.util.platform.SystemInfo;
 import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -30,9 +18,11 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -192,20 +182,70 @@ public final class GcStrategySupportTest {
         assertEquals(0, probes.get());
     }
 
-    /// Real target-runtime probing produces the original tuning bundle and preserves the configured heap.
-    @ParameterizedTest
-    @ValueSource(strings = {"TUNED_G1", "G1"})
-    public void producesG1ArgumentsWithoutChangingMemory(GcStrategy strategy) throws IOException {
+    /// Direct callers receive the entire tuned G1 argument bundle and keep their heap settings.
+    @Test
+    public void appliesTunedG1DefaultsToSuppliedCommand() throws IOException {
         JavaRuntime runtime = java.util.Objects.requireNonNull(JavaRuntime.CURRENT_JAVA);
-        var command = new CommandBuilder().add("-Xmx6144m").add("-Xms1024m");
-        var options = new LaunchOptions.Builder().setJava(runtime).setGcStrategy(strategy).create();
-        GcStrategy effective = GcStrategySupport.apply(command, options);
-        assertEquals(strategy, effective);
-        assertTrue(command.asList().contains("-XX:+UseG1GC"));
-        assertEquals(strategy == GcStrategy.TUNED_G1, command.asList().contains("-XX:MaxGCPauseMillis=50"));
-        assertEquals(strategy == GcStrategy.TUNED_G1, command.asList().contains("-XX:G1HeapRegionSize=32m"));
-        assertEquals(List.of("-Xmx6144m", "-Xms1024m"),
-                command.asList().stream().filter(arg -> arg.startsWith("-Xm")).toList());
+        var options = new LaunchOptions.Builder().setJava(runtime).setGcStrategy(GcStrategy.TUNED_G1).create();
+        var command = new CommandBuilder().add("-Xmx6144m");
+
+        assertEquals(GcStrategy.TUNED_G1, GcStrategySupport.apply(command, options));
+        assertEquals(List.of("-Xmx6144m", "-XX:+UseG1GC", "-XX:G1MixedGCCountTarget=5",
+                "-XX:G1NewSizePercent=20", "-XX:G1ReservePercent=20", "-XX:MaxGCPauseMillis=50",
+                "-XX:G1HeapRegionSize=32m"), command.asList());
+    }
+
+    /// The generated launch command uses HMCL's tuning defaults for tuned G1 and preserves the configured heap.
+    @ParameterizedTest
+    @ValueSource(strings = {"TUNED_G1", "G1", "DEFAULT"})
+    public void producesG1ArgumentsWithoutChangingMemory(GcStrategy strategy, @TempDir Path directory) throws IOException {
+        var repository = new DefaultGameRepository(directory) {
+            @Override
+            protected DefaultGameRepositoryLayout createLayout(Path baseDirectory) {
+                return new DefaultGameRepositoryLayout(baseDirectory);
+            }
+
+            @Override
+            protected DefaultGameInstance createInstance(DefaultGameRepositorySnapshot snapshot, GameInstanceID id,
+                                                         GameInstanceManifest manifest, @Nullable Path manifestFile) {
+                return new DefaultGameInstance(snapshot, id, manifest, manifestFile) {
+                    @Override
+                    protected DefaultGameInstance withNewSnapshot(DefaultGameRepositorySnapshot newSnapshot) {
+                        return createInstance(newSnapshot, id, manifest, manifestFile);
+                    }
+
+                    @Override
+                    protected DefaultGameInstance withManifest(DefaultGameRepositorySnapshot newSnapshot, GameInstanceManifest newManifest) {
+                        return createInstance(newSnapshot, id, newManifest, manifestFile);
+                    }
+                };
+            }
+        };
+        var id = new GameInstanceID("gc-test");
+        repository.save(new GameInstanceManifest(id).withMainClass("example.Main"));
+        var instance = repository.getInstance(id);
+        var manifest = instance.getResolvedManifest();
+        Files.createFile(instance.getInstanceJarFile());
+        Path assetIndex = instance.getLayout().getAssetIndexFile(manifest.getAssetIndex().getId());
+        Files.createDirectories(assetIndex.getParent());
+        Files.writeString(assetIndex, "{\"objects\":{}}");
+
+        JavaRuntime runtime = java.util.Objects.requireNonNull(JavaRuntime.CURRENT_JAVA);
+        var options = new LaunchOptions.Builder().setJava(runtime).setGcStrategy(strategy).setGameDir(directory)
+                .setMinMemory(1024).setMaxMemory(6144).setWidth(854).setHeight(480).setUseCustomNatives(true).create();
+        var auth = new AuthInfo("Player", UUID.randomUUID(), "", AuthInfo.USER_TYPE_LEGACY, "{}");
+        boolean isWindows = SystemInfo.CURRENT_OS == OperatingSystem.WINDOWS;
+        Path scriptFile = directory.resolve(isWindows ? "launch.bat" : "launch.sh");
+        new DefaultLauncher(instance, manifest, auth, options, null, false).makeLaunchScript(scriptFile);
+
+        String script = Files.readString(scriptFile, isWindows ? SystemInfo.NATIVE_CHARSET : StandardCharsets.UTF_8);
+        assertEquals(strategy == GcStrategy.DEFAULT ? 0 : 1, script.split("-XX:\\+UseG1GC", -1).length - 1);
+        for (String flag : List.of("G1MixedGCCountTarget=5", "G1NewSizePercent=20", "G1ReservePercent=20",
+                "MaxGCPauseMillis=50", "G1HeapRegionSize=32m")) {
+            assertEquals(strategy == GcStrategy.TUNED_G1, script.contains("-XX:" + flag), flag);
+        }
+        assertTrue(script.contains("-Xmx6144m"));
+        assertTrue(script.contains("-Xms1024m"));
     }
 
     /// Capability detection must use the selected executable, never the launcher's own Java as a substitute.

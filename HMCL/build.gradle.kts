@@ -31,6 +31,7 @@ val microsoftAuthId = providers.environmentVariable("MICROSOFT_AUTH_ID").getOrEl
 val curseForgeApiKey = providers.environmentVariable("CURSEFORGE_API_KEY").getOrElse("")
 
 val launcherExe = providers.environmentVariable("HMCL_LAUNCHER_EXE").getOrElse("")
+val bf656SigningKeyLocation: Provider<String> by extra
 
 val buildNumber = providers.environmentVariable("BUILD_NUMBER").orNull?.toInt()
 if (buildNumber != null) {
@@ -138,7 +139,7 @@ val createPropertiesFile = tasks.register<WriteProperties>("createPropertiesFile
     property("hmcl.lwjgl-unsafe-agent.version", libs.lwjgl.unsafe.agent.get().version!!)
     property("hmcl.official", providers.of(OfficialBuildValueSource::class) {
         parameters.publicKeyFile.set(layout.projectDirectory.file("src/main/resources/assets/hmcl_signature_publickey.der"))
-        parameters.privateKeyLocation.set(providers.environmentVariable("HMCL_SIGNATURE_KEY"))
+        parameters.privateKeyLocation.set(bf656SigningKeyLocation)
         // Pin the official public key independently of the replaceable resource file.
         // Under HMCL’s license agreement, you **MUST** change the software name or the version number in
         // a reasonable way to distinguish it from the original version.
@@ -198,7 +199,7 @@ tasks.shadowJar {
     }
 
     val jarFileProvider = jarProvider
-    val keyLocationProvider = providers.environmentVariable("HMCL_SIGNATURE_KEY")
+    val keyLocationProvider = bf656SigningKeyLocation
 
     doLast {
         val keyLocation = keyLocationProvider.orNull

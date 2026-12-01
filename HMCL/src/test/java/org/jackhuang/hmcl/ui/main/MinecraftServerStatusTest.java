@@ -1,17 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026  huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.ui.main;
 
 import org.jetbrains.annotations.NotNullByDefault;
@@ -36,6 +24,30 @@ import static org.junit.jupiter.api.Assertions.*;
 /// Verifies deadlines and SRV fallback without relying on external DNS or servers.
 @NotNullByDefault
 final class MinecraftServerStatusTest {
+    /// A parameterized address uses the parsed host and bypasses SRV for an explicitly supplied port.
+    @Test
+    void probesParameterizedAddressWithExplicitDefaultPort() throws Exception {
+        try (ServerSocket server = listen()) {
+            var result = MinecraftServerStatus.query("player@play.example.invalid:25565?region=test", 2500,
+                    (host, port) -> {
+                        assertEquals("play.example.invalid", host);
+                        assertEquals(25565, port);
+                        return new InetSocketAddress(server.getInetAddress(), server.getLocalPort());
+                    }, host -> fail("An explicit port must bypass SRV lookup"));
+            try (Socket client = server.accept()) {
+                client.setSoTimeout(2500);
+                var input = new DataInputStream(client.getInputStream());
+                var output = new DataOutputStream(client.getOutputStream());
+                readRequest(input);
+                sendStatus(output, 13);
+                echoPing(input, output);
+            }
+            @Nullable MinecraftServerStatus.Result status = result.get(3, TimeUnit.SECONDS);
+            assertNotNull(status);
+            assertEquals(13, status.online().orElseThrow());
+        }
+    }
+
     /// Completes while DNS is still pending and discards a late resolution before it can connect.
     @Test
     void timesOutDuringResolutionAndSkipsLateConnection() throws Exception {
@@ -100,8 +112,11 @@ final class MinecraftServerStatusTest {
             var records = new BasicAttribute("SRV", true);
             records.add("10 0 " + primary.getLocalPort() + " primary.example.invalid.");
             records.add("10 0 " + backup.getLocalPort() + " backup.example.invalid.");
-            var query = MinecraftServerStatus.query("play.example.invalid", 5000,
-                    (host, port) -> new InetSocketAddress("127.0.0.1", port), host -> records);
+            var query = MinecraftServerStatus.query("play.example.invalid?route=test:1", 5000,
+                    (host, port) -> new InetSocketAddress("127.0.0.1", port), host -> {
+                        assertEquals("play.example.invalid", host);
+                        return records;
+                    });
             try (Socket primaryClient = primary.accept()) {
                 primaryClient.setSoTimeout(1500);
                 var primaryInput = new DataInputStream(primaryClient.getInputStream());

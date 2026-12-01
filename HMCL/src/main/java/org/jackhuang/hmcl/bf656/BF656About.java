@@ -1,20 +1,5 @@
-/*
- * Hello Minecraft! Launcher
- * Copyright (C) 2026 huangyuhui <huanghongxun2008@126.com> and contributors
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
+// SPDX-FileCopyrightText: Copyright (C) 2026 The HMCL Authors
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.bf656;
 
 import org.jackhuang.hmcl.ui.FXUtils;
@@ -38,6 +23,12 @@ public final class BF656About {
             project.getContent().add(createAuthorEntry());
         }
         return project;
+    }
+
+    /// Appends the configured upstream baseline to the About page's HMCL version label.
+    public static String hmclVersionLabel(String hmclVersion) {
+        String baseline = BF656Metadata.optionalProperty("hmcl.baseline", "");
+        return baseline.isEmpty() ? hmclVersion : hmclVersion + "（" + baseline + "）";
     }
 
     /// Creates the custom launcher entry with its independent version and optional repository link.
