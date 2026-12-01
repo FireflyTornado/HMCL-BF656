@@ -57,7 +57,7 @@ public final class AboutPage extends SpinnerPane {
             launcher.setLargeTitle(true);
             launcher.setLeading(FXUtils.newBuiltinImage("/assets/img/icon.png"));
             launcher.setTitle("Hello Minecraft! Launcher");
-            launcher.setSubtitle(Metadata.VERSION);
+            launcher.setSubtitle(BF656About.hmclVersionLabel(Metadata.VERSION));
 
             about.getContent().setAll(launcher);
         }
