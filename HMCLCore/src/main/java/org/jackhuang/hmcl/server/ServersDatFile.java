@@ -10,7 +10,6 @@ import org.glavo.nbt.tag.TagType;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 import org.jetbrains.annotations.VisibleForTesting;
 
@@ -52,36 +51,6 @@ public class ServersDatFile {
         return currentFileHash;
     }
 
-    /// Reads a server snapshot for callers that only need the entries and will not edit the file.
-    public static @NotNull @Unmodifiable List<@NotNull Server> readServers(byte @NotNull @Unmodifiable [] bytes) throws IOException {
-        return readServers(readRoot(bytes));
-    }
-
-    /// Decodes the server list file using the standard NBT codec.
-    private static @NotNull CompoundTag readRoot(byte @NotNull @Unmodifiable [] bytes) throws IOException {
-        return NBTCodec.of().readTag(bytes, TagType.COMPOUND);
-    }
-
-    /// Extracts the same server entries for editing and read-only consumers.
-    private static @NotNull @Unmodifiable List<@NotNull Server> readServers(@NotNull CompoundTag root) throws IOException {
-        @Nullable Tag serversTag = root.get("servers");
-        if (serversTag == null) {
-            throw new IOException("servers tag not found");
-        }
-        if (!(serversTag instanceof ListTag<?> serverTags)) {
-            throw new IOException("servers tag is not a ListTag");
-        }
-
-        List<Server> servers = new ArrayList<>();
-        for (Tag serverTag : serverTags) {
-            if (!(serverTag instanceof CompoundTag compound)) {
-                throw new IOException("server entry tag is not a CompoundTag");
-            }
-            servers.add(new Server(compound.clone()));
-        }
-        return List.copyOf(servers);
-    }
-
     public void reload() throws IOException {
         handleLock.lock();
         try {
@@ -94,9 +63,20 @@ public class ServersDatFile {
 
                 entries = new ArrayList<>();
 
-                currentRootTag = readRoot(bytes);
-                for (Server server : readServers(currentRootTag)) {
-                    entries.add(new ServerEntry(server));
+                currentRootTag = NBTCodec.of().readTag(bytes, TagType.COMPOUND);
+                Tag serversTag = currentRootTag.get("servers");
+                if (serversTag == null) {
+                    throw new IOException("servers tag not found");
+                } else if (!(serversTag instanceof ListTag<?>)) {
+                    throw new IOException("servers tag is not a ListTag");
+                }
+
+                for (Tag serverEntryTag : ((ListTag<?>) serversTag)) {
+                    if (serverEntryTag instanceof CompoundTag serverEntryTagCompound) {
+                        entries.add(new ServerEntry(new Server(serverEntryTagCompound.clone())));
+                    } else {
+                        throw new IOException("server entry tag is not a CompoundTag");
+                    }
                 }
             } else {
                 currentFileHash = "";

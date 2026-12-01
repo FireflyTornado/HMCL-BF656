@@ -4,6 +4,7 @@ package org.jackhuang.hmcl.ui.main;
 
 import net.jpountz.lz4.LZ4BlockOutputStream;
 import org.jetbrains.annotations.NotNullByDefault;
+import org.jetbrains.annotations.Unmodifiable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -22,19 +23,20 @@ final class SavedServerListTest {
     /// Preserves order and exact names, and applies the cap after filtering hidden entries.
     @Test
     void readsRawAndCompressedListsWithTheSameVisiblePrefix() throws IOException {
+        byte @Unmodifiable [] hiddenFlags = {1, 2, -1};
         ByteArrayOutputStream raw = new ByteArrayOutputStream();
         try (DataOutputStream nbt = new DataOutputStream(raw)) {
             writeRoot(nbt);
             writeTag(nbt, 9, "servers");
             nbt.writeByte(10);
-            nbt.writeInt(102);
-            for (int i = 0; i < 102; i++) {
+            nbt.writeInt(104);
+            for (int i = 0; i < 104; i++) {
                 writeTag(nbt, 8, "name");
                 nbt.writeUTF("服务器 " + i + " 🏠");
                 writeTag(nbt, 8, "ip");
                 nbt.writeUTF(" mc.example.org:" + (25565 + i) + " ");
                 writeTag(nbt, 1, "hidden");
-                nbt.writeByte(i == 0 ? 1 : 0);
+                nbt.writeByte(i < hiddenFlags.length ? hiddenFlags[i] : 0);
                 nbt.writeByte(0);
             }
             nbt.writeByte(0);
@@ -42,8 +44,8 @@ final class SavedServerListTest {
 
         var contents = SavedServerList.parse(raw.toByteArray());
         assertEquals(100, contents.entries().size());
-        assertEquals("服务器 1 🏠", contents.entries().get(0).name());
-        assertEquals("mc.example.org:25665", contents.entries().get(99).address());
+        assertEquals("服务器 3 🏠", contents.entries().get(0).name());
+        assertEquals("mc.example.org:25667", contents.entries().get(99).address());
         assertTrue(contents.truncated());
 
         ByteArrayOutputStream gzip = new ByteArrayOutputStream();
@@ -57,6 +59,51 @@ final class SavedServerListTest {
             raw.writeTo(output);
         }
         assertEquals(contents, SavedServerList.parse(lz4.toByteArray()));
+    }
+
+    /// A valid root without the optional homepage list is treated as empty.
+    @Test
+    void returnsEmptyWhenServersTagIsMissing() throws IOException {
+        ByteArrayOutputStream raw = new ByteArrayOutputStream();
+        try (DataOutputStream nbt = new DataOutputStream(raw)) {
+            writeRoot(nbt);
+            writeTag(nbt, 3, "DataVersion");
+            nbt.writeInt(1);
+            nbt.writeByte(0);
+        }
+        assertEquals(SavedServerList.EMPTY, SavedServerList.parse(raw.toByteArray()));
+    }
+
+    /// Small tags in unused subtrees do not need to become objects before the visible list is read.
+    @Test
+    void skipsDenseUnusedPayloads() throws IOException {
+        byte @Unmodifiable [] emptyCompounds = new byte[10_000];
+        ByteArrayOutputStream raw = new ByteArrayOutputStream();
+        try (DataOutputStream nbt = new DataOutputStream(raw)) {
+            writeRoot(nbt);
+            writeTag(nbt, 9, "unused");
+            nbt.writeByte(9);
+            nbt.writeInt(100);
+            for (int i = 0; i < 100; i++) {
+                nbt.writeByte(10);
+                nbt.writeInt(emptyCompounds.length);
+                nbt.write(emptyCompounds);
+            }
+            writeTag(nbt, 9, "servers");
+            nbt.writeByte(10);
+            nbt.writeInt(1);
+            writeTag(nbt, 8, "name");
+            nbt.writeUTF("Server");
+            writeTag(nbt, 8, "ip");
+            nbt.writeUTF("mc.example.org");
+            nbt.writeByte(0);
+            nbt.writeByte(0);
+        }
+        assertTrue(raw.size() <= SavedServerList.MAX_FILE_BYTES);
+        var contents = SavedServerList.parse(raw.toByteArray());
+        assertEquals(1, contents.entries().size());
+        assertEquals(new SavedServerList.SavedServer("Server", "mc.example.org"), contents.entries().get(0));
+        assertFalse(contents.truncated());
     }
 
     /// Stops reading once the on-disk limit is exceeded.

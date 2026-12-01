@@ -3,8 +3,6 @@
 package org.jackhuang.hmcl.ui.main;
 
 import net.jpountz.lz4.LZ4BlockInputStream;
-import org.jackhuang.hmcl.server.Server;
-import org.jackhuang.hmcl.server.ServersDatFile;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
@@ -22,7 +20,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.zip.GZIPInputStream;
 
-/// Applies homepage resource limits and projects the standard server list into display entries.
+/// Reads the fields needed by the homepage within its resource limits.
 @NotNullByDefault
 final class SavedServerList {
     /// Maximum on-disk bytes read even if the file grows after its attributes were checked.
@@ -84,16 +82,24 @@ final class SavedServerList {
         }
     }
 
-    /// Validates the bounded snapshot before the standard server reader allocates NBT tags.
+    /// Parses a raw, GZIP, or LZ4 block NBT snapshot and validates the whole root.
     static Contents parse(byte @Unmodifiable [] bytes) throws IOException {
-        byte @Unmodifiable [] nbt = decode(bytes);
-        try (DataInputStream input = new DataInputStream(new ByteArrayInputStream(nbt))) {
+        try (DataInputStream input = new DataInputStream(new ByteArrayInputStream(decode(bytes)))) {
             if (input.readUnsignedByte() != COMPOUND)
                 throw new IOException("Expected a compound NBT root");
             skipString(input);
-            skipPayload(input, COMPOUND, 1);
+            Contents result = EMPTY;
+            for (int type; (type = input.readUnsignedByte()) != 0; ) {
+                if (input.readUTF().equals("servers")) {
+                    if (type != LIST)
+                        throw new IOException("Expected an NBT server list");
+                    result = readServers(input);
+                } else {
+                    skipPayload(input, type, 2);
+                }
+            }
+            return result;
         }
-        return visibleServers(ServersDatFile.readServers(nbt));
     }
 
     /// Decompresses the snapshot within the homepage's byte budget.
@@ -141,26 +147,47 @@ final class SavedServerList {
         throw new IOException("Missing LZ4 end marker");
     }
 
-    /// Keeps a bounded prefix of visible entries in the order saved by the game.
-    private static Contents visibleServers(@Unmodifiable List<Server> servers) throws IOException {
+    /// Keeps at most the first 100 visible servers while still scanning the entire list for validity.
+    private static Contents readServers(DataInputStream input) throws IOException {
+        int type = input.readUnsignedByte();
+        int length = readListLength(input, type);
+        if (length != 0 && type != COMPOUND)
+            throw new IOException("Expected server entries to be compounds");
         List<SavedServer> entries = new ArrayList<>();
         boolean truncated = false;
-        for (Server server : servers) {
-            @Nullable String name = server.getName();
-            @Nullable String rawAddress = server.getIp();
-            if (server.isHidden() || name == null || rawAddress == null)
+        for (int i = 0; i < length; i++) {
+            @Nullable SavedServer server = readServer(input);
+            if (server == null)
                 continue;
-            String address = rawAddress.strip();
-            if (address.isEmpty())
-                continue;
-            if (name.length() > MAX_FIELD_CHARS || address.length() > MAX_FIELD_CHARS)
-                throw new LimitExceededException("Server name or address is too long");
             if (entries.size() < MAX_VISIBLE_SERVERS)
-                entries.add(new SavedServer(name, address));
+                entries.add(server);
             else
                 truncated = true;
         }
         return new Contents(List.copyOf(entries), truncated);
+    }
+
+    /// Reads the display fields and skips other payloads without constructing their tags.
+    private static @Nullable SavedServer readServer(DataInputStream input) throws IOException {
+        @Nullable String name = null;
+        @Nullable String address = null;
+        boolean hidden = false;
+        for (int type; (type = input.readUnsignedByte()) != 0; ) {
+            String key = input.readUTF();
+            if (type == STRING && key.equals("name"))
+                name = input.readUTF();
+            else if (type == STRING && key.equals("ip"))
+                address = input.readUTF().strip();
+            else if (type == 1 && key.equals("hidden"))
+                hidden = input.readByte() != 0;
+            else
+                skipPayload(input, type, 4);
+        }
+        if (hidden || name == null || address == null || address.isEmpty())
+            return null;
+        if (name.length() > MAX_FIELD_CHARS || address.length() > MAX_FIELD_CHARS)
+            throw new LimitExceededException("Server name or address is too long");
+        return new SavedServer(name, address);
     }
 
     /// Skips a payload after checking bounds on nested tags and lengths.
