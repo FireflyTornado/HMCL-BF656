@@ -60,8 +60,9 @@ public final class GcStrategySupport {
                 || key.equals("MaxTenuringThreshold") || key.equals("UseStringDeduplication");
     }
 
-    /// Adds GC parameters without changing heap capacity; custom GC arguments and disabled generation win.
-    /// Returns the effective collector, or [GcStrategy#DEFAULT] when Java/user arguments remain in control.
+    /// Adds collector selection arguments without changing heap capacity.
+    /// Returns the effective strategy so the launcher can apply its G1 tuning defaults when selected.
+    /// Returns [GcStrategy#DEFAULT] when Java or custom arguments remain in control.
     public static GcStrategy apply(CommandBuilder command, LaunchOptions options) throws IOException {
         if (options.isNoGeneratedJVMArgs() || options.isNoGeneratedOptimizingJVMArgs())
             return GcStrategy.DEFAULT;
@@ -90,13 +91,6 @@ public final class GcStrategySupport {
             throw new GcStrategyException(GcStrategyException.Reason.UNSUPPORTED, options.getGcStrategy(),
                     options.getJava().getVersion(), executable, null);
         command.addAllDefault(resolution.arguments());
-        if (resolution.strategy() == GcStrategy.TUNED_G1) {
-            command.addUnstableDefault("G1MixedGCCountTarget", "5");
-            command.addUnstableDefault("G1NewSizePercent", "20");
-            command.addUnstableDefault("G1ReservePercent", "20");
-            command.addUnstableDefault("MaxGCPauseMillis", "50");
-            command.addUnstableDefault("G1HeapRegionSize", "32m");
-        }
         LOG.info("GC strategy: requested=" + options.getGcStrategy() + ", effective=" + resolution.strategy()
                 + ", generational=" + resolution.generational() + ", Java=" + version + ", executable=" + executable);
         return resolution.strategy();
