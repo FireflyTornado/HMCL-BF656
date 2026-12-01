@@ -40,6 +40,12 @@ public final class BF656About {
         return project;
     }
 
+    /// Appends the configured upstream baseline to the About page's HMCL version label.
+    public static String hmclVersionLabel(String hmclVersion) {
+        String baseline = BF656Metadata.optionalProperty("hmcl.baseline", "");
+        return baseline.isEmpty() ? hmclVersion : hmclVersion + "（" + baseline + "）";
+    }
+
     /// Creates the custom launcher entry with its independent version and optional repository link.
     public static LineButton createLauncherEntry() {
         var launcher = BF656Metadata.PROJECT_URL.isEmpty()
