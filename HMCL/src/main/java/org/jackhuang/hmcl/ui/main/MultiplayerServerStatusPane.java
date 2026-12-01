@@ -282,7 +282,7 @@ final class MultiplayerServerStatusPane extends HBox {
         if (!active || currentGame == null)
             return;
 
-        Path resolved = currentGame.getRunDirectory().resolve("servers.dat");
+        Path resolved = currentGame.getServersDatFilePath();
         if (!resolved.equals(file))
             resetList(resolved);
         if (readingList)

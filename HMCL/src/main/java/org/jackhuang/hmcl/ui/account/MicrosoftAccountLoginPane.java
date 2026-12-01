@@ -119,7 +119,6 @@ public class MicrosoftAccountLoginPane extends JFXDialogLayout implements Dialog
         FXUtils.onChangeAndOperate(step, this::onStep);
     }
 
-    /// Renders the current login step, keeping configuration warnings visible even when login cannot proceed.
     private void onStep(Step currentStep) {
         VBox rootContainer = new VBox(10);
         setBody(rootContainer);
@@ -135,7 +134,7 @@ public class MicrosoftAccountLoginPane extends JFXDialogLayout implements Dialog
         }
 
         if (Accounts.OAUTH_CALLBACK.getClientId().isEmpty()) {
-            HintPane snapshotHint = new HintPane(MessageDialogPane.MessageType.WARNING);
+            HintPane snapshotHint = new HintPane(MessageDialogPane.MessageType.ERROR);
             snapshotHint.setSegment(i18n("account.methods.microsoft.snapshot"));
             warningPane.getChildren().setAll(snapshotHint);
             btnLogin.setDisable(true);

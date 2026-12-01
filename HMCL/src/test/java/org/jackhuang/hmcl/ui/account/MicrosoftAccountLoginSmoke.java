@@ -74,7 +74,7 @@ public final class MicrosoftAccountLoginSmoke {
             });
             Platform.runLater(check);
             require(check.get(60, TimeUnit.SECONDS), "Login dialog checks did not complete");
-            System.out.println("BF656_MICROSOFT_LOGIN_OK: signed configuration, visible missing-ID warning, original browser/device layouts and localhost callback.");
+            System.out.println("BF656_MICROSOFT_LOGIN_OK: signed configuration, visible missing-ID error, original browser/device layouts and localhost callback.");
             System.exit(0);
         } catch (Throwable e) {
             e.printStackTrace();
@@ -94,7 +94,7 @@ public final class MicrosoftAccountLoginSmoke {
             JFXButton login = (JFXButton) loginField.get(pane);
             snapshot(surface, output.resolve("microsoft-missing-id.png"));
             require(login.isDisable(), "Missing-ID login must remain disabled");
-            require(containsWarning(pane), "Missing-ID warning must be attached to the displayed dialog");
+            require(containsErrorHint(pane), "Missing-ID error hint must be attached to the displayed dialog");
 
             System.clearProperty("hmcl.microsoft.auth.id");
             Class<?> stepType = Class.forName(MicrosoftAccountLoginPane.class.getName() + "$Step");
@@ -128,13 +128,13 @@ public final class MicrosoftAccountLoginSmoke {
         render.invoke(pane, constructor.newInstance(arguments));
     }
 
-    /// Searches the attached scene graph rather than merely checking whether a warning object was allocated.
-    private static boolean containsWarning(Node node) {
-        if (node instanceof HintPane && node.getStyleClass().contains("warning"))
+    /// Checks whether the attached scene graph contains the upstream error hint.
+    private static boolean containsErrorHint(Node node) {
+        if (node instanceof HintPane && node.getStyleClass().contains("error"))
             return true;
         if (node instanceof Parent parent) {
             for (Node child : parent.getChildrenUnmodifiable()) {
-                if (containsWarning(child))
+                if (containsErrorHint(child))
                     return true;
             }
         }

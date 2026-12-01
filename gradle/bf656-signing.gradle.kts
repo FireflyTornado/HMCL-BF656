@@ -1,9 +1,6 @@
 import org.gradle.api.tasks.SourceSetContainer
 import org.gradle.api.tasks.bundling.Jar
-import java.security.KeyFactory
-import java.security.Signature
-import java.security.spec.PKCS8EncodedKeySpec
-import java.security.spec.X509EncodedKeySpec
+import org.jackhuang.hmcl.gradle.utils.OfficialBuildVerifier
 import java.util.Properties
 
 // Private key bytes are never registered as Gradle inputs or written to a build cache.
@@ -14,10 +11,12 @@ val signingConfig = Properties().also { config ->
 }
 val updateRequiresSignature = !signingConfig.getProperty("update.url", "").isBlank()
 
-fun validateSigningKey(required: Boolean) {
+val missingSigningKeyMessage = "BF656 signed release requires HMCL_SIGNATURE_KEY pointing to an external PKCS#8 DER private key"
+
+fun validateSigningKey() {
     val location = signingKeyLocation
     if (location == null) {
-        check(!required) { "BF656 signed release requires HMCL_SIGNATURE_KEY pointing to an external PKCS#8 DER private key" }
+        check(!updateRequiresSignature) { missingSigningKeyMessage }
         return
     }
     val privateFile = rootProject.file(location).canonicalFile
@@ -25,37 +24,24 @@ fun validateSigningKey(required: Boolean) {
         "BF656 update private keys must be stored outside the source repository"
     }
     check(privateFile.isFile) { "HMCL_SIGNATURE_KEY does not point to an existing private key file" }
-    val factory = KeyFactory.getInstance("RSA")
-    val keyBytes = privateFile.readBytes()
-    val privateKey = try {
-        factory.generatePrivate(PKCS8EncodedKeySpec(keyBytes))
-    } finally {
-        keyBytes.fill(0)
+    check(OfficialBuildVerifier.matchesSigningKey(signingPublicKey.toPath(), privateFile.toPath())) {
+        "HMCL_SIGNATURE_KEY does not match the bundled BF656 public key"
     }
-    val publicKey = factory.generatePublic(X509EncodedKeySpec(signingPublicKey.readBytes()))
-    val challenge = "BF656 update signing key validation".toByteArray(Charsets.UTF_8)
-    val signer = Signature.getInstance("SHA512withRSA")
-    signer.initSign(privateKey)
-    signer.update(challenge)
-    val proof = signer.sign()
-    val verifier = Signature.getInstance("SHA512withRSA")
-    verifier.initVerify(publicKey)
-    verifier.update(challenge)
-    check(verifier.verify(proof)) { "HMCL_SIGNATURE_KEY does not match the bundled BF656 public key" }
 }
 
 val validateBF656SigningKey = tasks.register("validateBF656SigningKey") {
     group = "verification"
     description = "Validates any supplied BF656 signing key; enabled update sources require a key."
     doNotTrackState("Signing credentials must be checked each time without storing private key inputs")
-    doLast { validateSigningKey(updateRequiresSignature) }
+    doLast { validateSigningKey() }
 }
 
 val requireBF656ReleaseSigningKey = tasks.register("requireBF656ReleaseSigningKey") {
     group = "verification"
     description = "Requires a private key matching the bundled BF656 public key before a release."
+    dependsOn(validateBF656SigningKey)
     doNotTrackState("Every signed release must validate the available key, including incremental builds")
-    doLast { validateSigningKey(true) }
+    doLast { check(signingKeyLocation != null) { missingSigningKeyMessage } }
 }
 
 val requireBF656ReleaseServices = tasks.register("requireBF656ReleaseServices") {
