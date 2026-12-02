@@ -28,6 +28,7 @@ import org.jackhuang.hmcl.game.HMCLGameInstance;
 import org.jackhuang.hmcl.setting.GameDirectoryManager;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.DialogUtils;
+import org.jackhuang.hmcl.ui.ScrollUtils;
 import org.jackhuang.hmcl.ui.construct.DialogAware;
 import org.jackhuang.hmcl.ui.construct.DialogCloseEvent;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -963,6 +964,7 @@ public final class RemoteContentController {
         scroll.setPrefViewportHeight(height);
         scroll.setMinHeight(80);
         VBox.setVgrow(scroll, Priority.ALWAYS);
+        ScrollUtils.installSmoothScrolling(scroll);
         return scroll;
     }
 
@@ -978,6 +980,7 @@ public final class RemoteContentController {
             setPrefViewportWidth(550);
             setMinHeight(0);
             VBox.setVgrow(this, Priority.ALWAYS);
+            ScrollUtils.installSmoothScrolling(this);
         }
 
         /// Uses the actual document's wrapping height, including viewport padding, for natural dialog sizing.

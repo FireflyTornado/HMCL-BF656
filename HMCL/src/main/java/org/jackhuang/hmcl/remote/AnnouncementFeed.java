@@ -9,6 +9,7 @@ import javafx.scene.control.ScrollPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
 import org.jackhuang.hmcl.ui.FXUtils;
+import org.jackhuang.hmcl.ui.ScrollUtils;
 import org.jackhuang.hmcl.util.MathUtils;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -30,6 +31,7 @@ final class AnnouncementFeed extends ScrollPane {
         setHbarPolicy(ScrollBarPolicy.NEVER);
         setMinSize(0, 0);
         setMaxSize(Double.MAX_VALUE, Double.MAX_VALUE);
+        ScrollUtils.installSmoothScrolling(this);
 
         DoubleBinding offset = Bindings.createDoubleBinding(() -> scrollOffset(entries),
                 entries.heightProperty(), viewportBoundsProperty(), vvalueProperty(), vminProperty(), vmaxProperty());
