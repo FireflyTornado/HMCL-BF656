@@ -75,6 +75,16 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 public final class MainPage extends StackPane implements DecoratorPage {
     private static final String ANNOUNCEMENT = "announcement";
 
+    /// Slides the ready announcement feed up by 12 pixels while fading it in.
+    private static final TransitionPane.AnimationProducer REMOTE_ANNOUNCEMENT_ENTRANCE =
+            (container, previous, next) -> new Timeline(
+                    new KeyFrame(Duration.ZERO,
+                            new KeyValue(next.opacityProperty(), 0, TransitionPane.DEFAULT_INTERPOLATOR),
+                            new KeyValue(next.translateYProperty(), 12, TransitionPane.DEFAULT_INTERPOLATOR)),
+                    new KeyFrame(TransitionPane.DEFAULT_DURATION,
+                            new KeyValue(next.opacityProperty(), 1, TransitionPane.DEFAULT_INTERPOLATOR),
+                            new KeyValue(next.translateYProperty(), 0, TransitionPane.DEFAULT_INTERPOLATOR)));
+
     private final ReadOnlyObjectWrapper<State> state = new ReadOnlyObjectWrapper<>();
 
     private final ObjectProperty<@Nullable HMCLGameInstance> currentGame = new SimpleObjectProperty<>(this, "currentGame");
@@ -94,8 +104,10 @@ public final class MainPage extends StackPane implements DecoratorPage {
                     .flatMap(HMCLGameRepository::snapshotProperty);
 
     private TransitionPane announcementPane;
-    /// Current server announcement card, independently refreshed and removed by the remote content coordinator.
-    private @Nullable Region remoteAnnouncements;
+    /// Keeps the announcement area laid out even when no instance has a feed.
+    private final TransitionPane remoteAnnouncementPane = new TransitionPane();
+    /// Holds ready content so rebuilding a feed during synchronization does not interrupt its entrance.
+    private final StackPane remoteAnnouncementFeed = new StackPane();
     /// Bottom controls determine the space reserved below the announcement feed.
     private final HBox launchPane = new HBox();
     /// Status card for the multiplayer list of the current game instance.
@@ -312,10 +324,11 @@ public final class MainPage extends StackPane implements DecoratorPage {
         StackPane.setAlignment(bottomControls, Pos.BOTTOM_RIGHT);
         FXUtils.onChangeAndOperate(currentGameProperty(), serverStatus::setGame);
         getChildren().addAll(updatePane, bottomControls);
-        launchPane.heightProperty().addListener((observable, oldValue, newValue) -> {
-            if (remoteAnnouncements != null)
-                StackPane.setMargin(remoteAnnouncements, new Insets(0, 0, newValue.doubleValue() + 16, 0));
-        });
+        remoteAnnouncementPane.setPickOnBounds(false);
+        StackPane.setAlignment(remoteAnnouncementPane, Pos.TOP_LEFT);
+        FXUtils.onChangeAndOperate(launchPane.heightProperty(),
+                height -> StackPane.setMargin(remoteAnnouncementPane, new Insets(0, 0, height.doubleValue() + 16, 0)));
+        getChildren().add(0, remoteAnnouncementPane);
 
     }
 
@@ -324,22 +337,35 @@ public final class MainPage extends StackPane implements DecoratorPage {
         serverStatus.setHomeVisible(visible);
     }
 
-    /// Updates the announcement slot, retaining the same node across repeated loading updates.
-    public void setRemoteAnnouncements(@Nullable Region card) {
-        if (remoteAnnouncements == card)
+    /// Shows the loading placeholder immediately, or clears the announcement area when it is absent.
+    public void setRemoteAnnouncementPlaceholder(@Nullable Region placeholder) {
+        remoteAnnouncementFeed.getChildren().clear();
+        setRemoteAnnouncementView(placeholder, ContainerAnimations.NONE);
+    }
+
+    /// Shows a ready feed, optionally playing its entrance from a blank view.
+    public void showRemoteAnnouncements(Region feed, boolean playEntrance) {
+        if (playEntrance) {
+            // Remove the spinner or previous instance's feed before starting the new entrance.
+            remoteAnnouncementPane.setContent(new Region(), ContainerAnimations.NONE);
+        }
+        remoteAnnouncementFeed.getChildren().setAll(feed);
+        setRemoteAnnouncementView(remoteAnnouncementFeed,
+                playEntrance ? REMOTE_ANNOUNCEMENT_ENTRANCE : ContainerAnimations.NONE);
+    }
+
+    /// Projects the requested view and restores the built-in announcement when the remote area is empty.
+    private void setRemoteAnnouncementView(@Nullable Region view, TransitionPane.AnimationProducer transition) {
+        if (remoteAnnouncementPane.getCurrentNode() == view)
             return;
-        if (remoteAnnouncements != null)
-            getChildren().remove(remoteAnnouncements);
-        remoteAnnouncements = card;
         if (announcementPane != null) {
-            announcementPane.setVisible(card == null);
-            announcementPane.setManaged(card == null);
+            announcementPane.setVisible(view == null);
+            announcementPane.setManaged(view == null);
         }
-        if (card != null) {
-            StackPane.setAlignment(card, Pos.TOP_LEFT);
-            StackPane.setMargin(card, new Insets(0, 0, launchPane.getHeight() + 16, 0));
-            getChildren().add(0, card);
-        }
+        if (view == null)
+            remoteAnnouncementPane.clearContent();
+        else
+            remoteAnnouncementPane.setContent(view, transition);
     }
 
     private void showUpdateDialog(boolean show) {

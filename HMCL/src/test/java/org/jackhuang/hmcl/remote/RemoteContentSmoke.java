@@ -358,7 +358,7 @@ public final class RemoteContentSmoke {
         snapshot(scene, output.resolve("announcement-loading.png"));
         var home = Controllers.getRootPage().getMainPage();
         var insets = home.getInsets();
-        var margin = java.util.Objects.requireNonNull(StackPane.getMargin(slot));
+        var margin = java.util.Objects.requireNonNull(StackPane.getMargin(slot.getParent()));
         require(Math.abs(slot.getWidth() - (home.getWidth() - insets.getLeft() - insets.getRight())) <= 1
                         && Math.abs(slot.getHeight() - (home.getHeight() - insets.getTop() - insets.getBottom()
                         - margin.getBottom())) <= 1,

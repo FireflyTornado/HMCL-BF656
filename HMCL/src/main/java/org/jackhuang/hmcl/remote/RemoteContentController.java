@@ -66,6 +66,8 @@ public final class RemoteContentController {
     private @Nullable Session current;
     /// Reused while the selected instance has no announcement ready to display.
     private @Nullable StackPane announcementLoading;
+    /// Session whose ready feed is displayed, or null while the announcement area is empty or loading.
+    private @Nullable Session announcementFeedOwner;
     /// Selection changes invalidate pending launches.
     private long epoch;
     /// One captured launch awaiting network data or user consent.
@@ -654,7 +656,8 @@ public final class RemoteContentController {
             placeholder.setMouseTransparent(true);
             announcementLoading = placeholder;
         }
-        Controllers.getRootPage().getMainPage().setRemoteAnnouncements(loading ? announcementLoading : null);
+        announcementFeedOwner = null;
+        Controllers.getRootPage().getMainPage().setRemoteAnnouncementPlaceholder(loading ? announcementLoading : null);
     }
 
     /// Builds the existing scrollable feed from the manifest that owns the displayed files.
@@ -717,7 +720,8 @@ public final class RemoteContentController {
         feed.setMaxSize(Double.MAX_VALUE, Double.MAX_VALUE);
         feed.setVvalue(owner.announcementPosition);
         feed.vvalueProperty().addListener((observable, oldValue, newValue) -> owner.announcementPosition = newValue.doubleValue());
-        Controllers.getRootPage().getMainPage().setRemoteAnnouncements(feed);
+        Controllers.getRootPage().getMainPage().showRemoteAnnouncements(feed, announcementFeedOwner != owner);
+        announcementFeedOwner = owner;
     }
 
     /// Schedules only local publication/expiry updates, including cleanup for previously loaded inactive instances.
