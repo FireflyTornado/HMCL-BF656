@@ -691,6 +691,7 @@ public final class RemoteContentSmoke {
     private static void verifyStickyAnnouncementHeaders(Scene scene, Path output, ScrollPane feed,
                                                         VBox first, VBox second) throws Exception {
         Region firstHeader = (Region) first.getChildren().get(0);
+        Region firstBody = (Region) first.getChildren().get(1);
         Region secondHeader = (Region) second.getChildren().get(0);
         Node viewport = java.util.Objects.requireNonNull(feed.lookup(".viewport"));
         double overflow = feed.getContent().getLayoutBounds().getHeight() - feed.getViewportBounds().getHeight();
@@ -702,6 +703,7 @@ public final class RemoteContentSmoke {
         require(headerHeight == 44 && secondHeader.getHeight() == headerHeight
                         && color.getOpacity() > 0 && color.getOpacity() < 1,
                 "Every regular title must be 44 pixels high with a translucent background");
+        verifyAnnouncementJoin(firstHeader, firstBody);
         require(overflow > secondTop + 20 && secondTop - firstTop > headerHeight + 100,
                 "The fixture must have scrolling space for both sticky headers");
 
@@ -711,13 +713,13 @@ public final class RemoteContentSmoke {
         double headerBottom = viewportTop + headerHeight;
         require(Math.abs(firstHeader.localToScene(0, 0).getY() - viewportTop) <= 1,
                 "The current title must stay at the viewport top while its body scrolls");
-        var firstBody = (Region) first.getChildren().get(1);
         Rectangle bodyClip = (Rectangle) java.util.Objects.requireNonNull(firstBody.getClip());
         require(Math.abs(firstBody.localToScene(0, bodyClip.getY()).getY() - headerBottom) <= 1,
                 "Scrolling text must be clipped below the translucent title");
         snapshot(scene, output.resolve("announcement-sticky-header.png"));
         require(firstHeader.getHeight() == headerHeight && background.equals(firstHeader.getBackground()),
                 "Pinning must preserve the normal title's height and background");
+        verifyAnnouncementJoin(firstHeader, firstBody);
 
         feed.setVvalue((secondTop - headerHeight / 2) / overflow);
         scene.getRoot().layout();
@@ -742,14 +744,34 @@ public final class RemoteContentSmoke {
                 "Scrolling back must pin the first title again");
         ButtonBase toggle = (ButtonBase) java.util.Objects.requireNonNull(firstHeader.lookup(".toggle-icon"));
         toggle.fire();
+        scene.getRoot().applyCss();
+        var collapsedFill = java.util.Objects.requireNonNull(firstHeader.getBackground()).getFills().get(0);
         require(!firstBody.isManaged() && second.getChildren().get(1).isManaged()
-                        && firstHeader.getHeight() == headerHeight && background.equals(firstHeader.getBackground()),
-                "The pinned title's original toggle must still collapse only its own body");
+                        && firstHeader.getHeight() == headerHeight && color.equals(collapsedFill.getFill())
+                        && collapsedFill.getRadii().getBottomLeftHorizontalRadius() == 4
+                        && collapsedFill.getRadii().getBottomRightHorizontalRadius() == 4,
+                "Collapsing must restore the title's rounded lower corners and preserve its height and color");
         feed.setVvalue(feed.getVmin());
         toggle.fire();
         scene.getRoot().layout();
         require(firstHeader.getTranslateY() == 0 && secondHeader.getTranslateY() == 0,
                 "Returning to the top must restore both original header positions");
+    }
+
+    /// Checks the visible seam between the title and body, including when the body's top is clipped.
+    private static void verifyAnnouncementJoin(Region header, Region body) {
+        Rectangle bodyClip = (Rectangle) java.util.Objects.requireNonNull(body.getClip());
+        double headerBottom = header.localToScene(0, header.getHeight()).getY();
+        double visibleBodyTop = body.localToScene(0, bodyClip.getY()).getY();
+        var titleFill = java.util.Objects.requireNonNull(header.getBackground()).getFills().get(0);
+        var bodyFill = java.util.Objects.requireNonNull(body.getBackground()).getFills().get(0);
+        require(Math.abs(headerBottom - visibleBodyTop) <= 0.01 && titleFill.getFill().equals(bodyFill.getFill()),
+                "The title and body must meet directly with the same translucent fill");
+        require(titleFill.getRadii().getBottomLeftHorizontalRadius() == 0
+                        && titleFill.getRadii().getBottomRightHorizontalRadius() == 0
+                        && bodyFill.getRadii().getTopLeftHorizontalRadius() == 0
+                        && bodyFill.getRadii().getTopRightHorizontalRadius() == 0,
+                "Round corners must stay off the seam of an open card");
     }
 
     /// Finds the fixture's first toggle before the newly selected scroll pane has laid out its skin.

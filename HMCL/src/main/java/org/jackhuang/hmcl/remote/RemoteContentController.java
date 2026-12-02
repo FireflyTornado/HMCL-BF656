@@ -707,7 +707,7 @@ public final class RemoteContentController {
             HBox header = new HBox(10, title, toggle);
             header.setAlignment(Pos.CENTER_LEFT);
             header.getStyleClass().add("announcement-header");
-            VBox card = new VBox(4, header, disclosure);
+            VBox card = new VBox(header, disclosure);
             card.getStyleClass().addAll("announcement", "remote-announcement-card");
             card.setMinWidth(0);
             card.setMinHeight(Region.USE_PREF_SIZE);

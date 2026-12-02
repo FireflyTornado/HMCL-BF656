@@ -5,6 +5,7 @@ package org.jackhuang.hmcl.remote;
 import javafx.beans.binding.Bindings;
 import javafx.beans.binding.BooleanBinding;
 import javafx.beans.binding.DoubleBinding;
+import javafx.css.PseudoClass;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Region;
@@ -22,6 +23,9 @@ import java.util.List;
 /// Scrolls a single list of announcement cards with interactive headers that can pin to the viewport.
 @NotNullByDefault
 final class AnnouncementFeed extends ScrollPane {
+    /// Squares the lower title corners while the card's own body continues below them.
+    private static final PseudoClass JOINED = PseudoClass.getPseudoClass("joined");
+
     /// Creates the scrollable list with one complete header pinned over the scrolling content.
     AnnouncementFeed(VBox entries, @Unmodifiable List<Section> sections, @Nullable Region footer) {
         super(entries);
@@ -75,16 +79,21 @@ final class AnnouncementFeed extends ScrollPane {
         clipCoveredArea(header, Bindings.createDoubleBinding(
                 () -> active.get() ? 0.0 : coveredUntil.get() - top.get(), active, coveredUntil, top));
         AnnouncementBody body = section.body();
-        clipCoveredArea(body, coveredUntil.subtract(section.card().layoutYProperty()).subtract(body.layoutYProperty()));
+        Rectangle bodyClip = clipCoveredArea(body,
+                coveredUntil.subtract(section.card().layoutYProperty()).subtract(body.layoutYProperty()));
+        Runnable updateJoin = () -> header.pseudoClassStateChanged(JOINED, body.isManaged() && bodyClip.getHeight() > 0);
+        FXUtils.onChangeAndOperate(bodyClip.heightProperty(), ignored -> updateJoin.run());
+        FXUtils.onChange(body.managedProperty(), ignored -> updateJoin.run());
     }
 
     /// Keeps scrolling content below the translucent header, including during a header handoff.
-    private static void clipCoveredArea(Region region, DoubleBinding coveredHeight) {
+    private static Rectangle clipCoveredArea(Region region, DoubleBinding coveredHeight) {
         // Retain the disclosure clip's width binding while also accounting for the covered top.
         Rectangle clip = region.getClip() instanceof Rectangle existing ? existing : FXUtils.setOverflowHidden(region);
         clip.yProperty().bind(Bindings.createDoubleBinding(
                 () -> MathUtils.clamp(coveredHeight.get(), 0, region.getHeight()), coveredHeight, region.heightProperty()));
         clip.heightProperty().bind(region.heightProperty().subtract(clip.yProperty()));
+        return clip;
     }
 
     /// A card and the header shared by its normal and pinned positions.
