@@ -707,9 +707,21 @@ public final class RemoteContentSmoke {
         require(overflow > secondTop + 20 && secondTop - firstTop > headerHeight + 100,
                 "The fixture must have scrolling space for both sticky headers");
 
+        double viewportTop = viewport.localToScene(0, 0).getY();
+        double initialHeaderTop = firstHeader.localToScene(0, 0).getY();
+        double initialBodyTop = firstBody.localToScene(0, 0).getY();
+        require(feed.getInsets().getTop() == 4 && Math.abs(initialHeaderTop - viewportTop) <= 0.01,
+                "The first title must start at the pinning line with the top inset outside the viewport");
+        for (int pixels = 1; pixels <= 4; pixels++) {
+            feed.setVvalue(pixels / overflow);
+            scene.getRoot().layout();
+            require(Math.abs(firstHeader.localToScene(0, 0).getY() - initialHeaderTop) <= 0.01
+                            && Math.abs(initialBodyTop - firstBody.localToScene(0, 0).getY() - pixels) <= 0.01,
+                    "The title must stay still from the first pixel of body scrolling");
+        }
+
         feed.setVvalue((firstTop + 100) / overflow);
         scene.getRoot().layout();
-        double viewportTop = viewport.localToScene(0, 0).getY();
         double headerBottom = viewportTop + headerHeight;
         require(Math.abs(firstHeader.localToScene(0, 0).getY() - viewportTop) <= 1,
                 "The current title must stay at the viewport top while its body scrolls");

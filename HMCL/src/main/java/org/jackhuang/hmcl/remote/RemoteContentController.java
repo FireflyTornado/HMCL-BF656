@@ -667,7 +667,7 @@ public final class RemoteContentController {
                                         @Unmodifiable List<RemoteContent.Item> visible) {
         VBox entries = new VBox(14);
         entries.setMinWidth(0);
-        entries.setPadding(new Insets(4, 10, 10, 4));
+        entries.setPadding(new Insets(0, 10, 10, 4));
         List<AnnouncementFeed.Section> sections = new ArrayList<>();
         for (RemoteContent.Item item : visible) {
             String key = manifest.key(item);

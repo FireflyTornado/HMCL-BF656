@@ -2063,6 +2063,10 @@
     -fx-snap-to-pixel: false;
 }
 
+#bf656-announcement-feed {
+    -fx-padding: 4px 0 0 0;
+}
+
 .scroll-pane:focused {
     -fx-background-insets: 0;
 }
