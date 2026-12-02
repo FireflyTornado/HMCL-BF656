@@ -155,6 +155,11 @@
     -fx-background-radius: 4 4 0 0;
 }
 
+.remote-announcement-card .announcement-published-at {
+    -fx-text-fill: -monet-on-surface-variant;
+    -fx-font-size: 12px;
+}
+
 .remote-announcement-card .announcement-body {
     -fx-background-radius: 0 0 4 4;
 }

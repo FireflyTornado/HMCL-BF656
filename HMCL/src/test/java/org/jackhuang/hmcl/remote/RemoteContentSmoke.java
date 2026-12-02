@@ -58,6 +58,8 @@ import java.util.function.BooleanSupplier;
 public final class RemoteContentSmoke {
     /// Editable remote introduction displayed before the protocol body in the scene fixtures.
     private static final String INTRODUCTION = "游玩本服务器前，请仔细阅读下方的用户协议。";
+    /// Raw ISO offset timestamp shown by the first announcement.
+    private static final String ANNOUNCEMENT_DATE = "2026-12-02T00:00:00+08:00";
     /// Prevents construction of this standalone verifier.
     private RemoteContentSmoke() { }
 
@@ -285,10 +287,13 @@ public final class RemoteContentSmoke {
     /// Creates a public fixture catalog with one notice and one local-document protocol.
     private static JsonObject catalog(String key, String markdown, byte[] image) {
         JsonObject root = ContentFixtures.markdown(key, markdown, image);
-        JsonObject second = root.getAsJsonArray("announcements").get(0).getAsJsonObject().deepCopy();
+        JsonArray announcements = root.getAsJsonArray("announcements");
+        JsonObject first = announcements.get(0).getAsJsonObject();
+        JsonObject second = first.deepCopy();
+        first.addProperty("publishedAt", ANNOUNCEMENT_DATE);
         second.addProperty("id", "second-news");
         second.addProperty("title", "第二条独立公告");
-        root.getAsJsonArray("announcements").add(second);
+        announcements.add(second);
         root.getAsJsonObject("agreement").addProperty("content", "请阅读<a href='client/documents/用户协议.html'>本实例协议</a>。不同意只取消本次启动。");
         root.getAsJsonObject("agreement").addProperty("introduction", INTRODUCTION);
         JsonObject notice = new JsonObject();
@@ -660,21 +665,32 @@ public final class RemoteContentSmoke {
         require(entries.getChildren().size() == 2, "All active announcements must be shown");
         VBox first = (VBox) entries.getChildren().get(0);
         VBox second = (VBox) entries.getChildren().get(1);
+        Region firstHeader = (Region) first.getChildren().get(0);
         Region firstBody = (Region) first.getChildren().get(1);
         Region secondBody = (Region) second.getChildren().get(1);
+        Label publishedAt = (Label) java.util.Objects.requireNonNull(firstHeader.lookup(".announcement-published-at"));
+        ButtonBase toggle = (ButtonBase) java.util.Objects.requireNonNull(firstHeader.lookup(".toggle-icon"));
+        require(ANNOUNCEMENT_DATE.equals(publishedAt.getText())
+                        && publishedAt.getBoundsInParent().getMaxX() < toggle.getBoundsInParent().getMinX(),
+                "The raw publication date must be in the header immediately before the arrow");
+        require(second.lookup(".announcement-published-at") == null
+                        && firstBody.lookupAll(".label").stream()
+                        .noneMatch(node -> node instanceof Label label && ANNOUNCEMENT_DATE.equals(label.getText())),
+                "Undated cards must omit the date and dated cards must only display it in the header");
         require(firstBody.isManaged() && secondBody.isManaged(), "Every card must start expanded");
         require(first.lookupAll(".scroll-pane").isEmpty(), "Cards must not contain nested scrollbars");
         require(first.getWidth() >= feed.getViewportBounds().getWidth() - 20, "Cards must fill the viewport width");
         require(!hasButton(first, "关闭") && !hasButton(first, "阅读全文"), "Cards must have no dismissal or full-text actions");
         verifyStickyAnnouncementHeaders(scene, output, feed, first, second);
         double height = first.getHeight();
-        ButtonBase toggle = (ButtonBase) java.util.Objects.requireNonNull(first.lookup(".toggle-icon"));
         Node arrow = toggle.getGraphic();
         toggle.fire();
         require(!firstBody.isManaged() && arrow.getRotate() == 0,
                 "With animation disabled, discarding the body and resetting its arrow must be immediate");
         snapshot(scene, output.resolve("announcement-collapsed.png"));
         require(!firstBody.isManaged() && secondBody.isManaged(), "Collapse must affect only its own card");
+        require(publishedAt.isVisible() && publishedAt.getParent() == firstHeader && publishedAt.getWidth() > 0,
+                "The date must remain in the collapsed title bar");
         require(first.getHeight() < height, "Collapsed cards must release their body height");
         toggle.fire();
         require(firstBody.isManaged() && arrow.getRotate() == -180,
@@ -683,6 +699,16 @@ public final class RemoteContentSmoke {
         scene.getRoot().resize(1300, 850);
         scene.getRoot().layout();
         require(first.getWidth() > width + 200, "Card width must grow with the window");
+        Label title = (Label) firstHeader.getChildrenUnmodifiable().get(0);
+        String originalTitle = title.getText();
+        title.setText(originalTitle + "：一条需要在窄窗口中省略的长标题".repeat(8));
+        scene.getRoot().resize(620, 650);
+        scene.getRoot().layout();
+        require(title.getWidth() < title.prefWidth(-1)
+                        && publishedAt.getWidth() >= publishedAt.prefWidth(-1) - 1
+                        && toggle.getBoundsInParent().getMaxX() <= firstHeader.getWidth() - firstHeader.getInsets().getRight() + 1,
+                "A long title must truncate before the date or arrow loses its room");
+        title.setText(originalTitle);
         scene.getRoot().resize(1000, 650);
         scene.getRoot().layout();
     }
@@ -725,6 +751,11 @@ public final class RemoteContentSmoke {
         double headerBottom = viewportTop + headerHeight;
         require(Math.abs(firstHeader.localToScene(0, 0).getY() - viewportTop) <= 1,
                 "The current title must stay at the viewport top while its body scrolls");
+        Label pinnedDate = (Label) java.util.Objects.requireNonNull(firstHeader.lookup(".announcement-published-at"));
+        require(ANNOUNCEMENT_DATE.equals(pinnedDate.getText()) && pinnedDate.getWidth() > 0
+                        && pinnedDate.localToScene(0, 0).getY() >= viewportTop
+                        && pinnedDate.localToScene(0, pinnedDate.getHeight()).getY() <= headerBottom,
+                "The date must remain visible in the pinned header");
         Rectangle bodyClip = (Rectangle) java.util.Objects.requireNonNull(firstBody.getClip());
         require(Math.abs(firstBody.localToScene(0, bodyClip.getY()).getY() - headerBottom) <= 1,
                 "Scrolling text must be clipped below the translucent title");

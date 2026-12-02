@@ -9,6 +9,7 @@ import com.jfoenix.controls.JFXSpinner;
 import javafx.animation.PauseTransition;
 import javafx.application.Platform;
 import javafx.beans.InvalidationListener;
+import javafx.beans.binding.Bindings;
 import javafx.beans.value.ChangeListener;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -16,6 +17,7 @@ import javafx.scene.Cursor;
 import javafx.scene.Node;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
+import javafx.scene.control.Tooltip;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.HBox;
@@ -674,15 +676,13 @@ public final class RemoteContentController {
             Label title = heading((item.pinned() ? "[置顶] " : "") + item.title());
             title.setWrapText(false);
             title.setMaxWidth(Double.MAX_VALUE);
-            FXUtils.showTooltipWhenTruncated(title);
+            showAnnouncementFullText(title);
             HBox.setHgrow(title, Priority.ALWAYS);
             Label error = new Label();
             error.setWrapText(true);
             error.setManaged(false);
             VBox body = new VBox(10);
             body.setPadding(new Insets(8));
-            if (!item.publishedAt().isEmpty())
-                body.getChildren().add(new Label(item.publishedAt()));
             body.getChildren().addAll(view(owner, manifest, item, text -> {
                 error.setText(text);
                 error.setManaged(true);
@@ -704,9 +704,21 @@ public final class RemoteContentController {
             });
             title.setCursor(Cursor.HAND);
             title.setOnMouseClicked(event -> toggle.fire());
-            HBox header = new HBox(10, title, toggle);
+            HBox header = new HBox(10, title);
             header.setAlignment(Pos.CENTER_LEFT);
             header.getStyleClass().add("announcement-header");
+            if (!item.publishedAt().isEmpty()) {
+                Label publishedAt = new Label(item.publishedAt());
+                publishedAt.getStyleClass().add("announcement-published-at");
+                var widthLimit = header.widthProperty().divide(2);
+                publishedAt.maxWidthProperty().bind(widthLimit);
+                // Reserve the date's width first while leaving room for the title in a narrow window.
+                publishedAt.minWidthProperty().bind(Bindings.createDoubleBinding(
+                        () -> Math.min(publishedAt.prefWidth(-1), widthLimit.get()), widthLimit, publishedAt.fontProperty()));
+                showAnnouncementFullText(publishedAt);
+                header.getChildren().add(publishedAt);
+            }
+            header.getChildren().add(toggle);
             VBox card = new VBox(header, disclosure);
             card.getStyleClass().addAll("announcement", "remote-announcement-card");
             card.setMinWidth(0);
@@ -725,6 +737,17 @@ public final class RemoteContentController {
         feed.vvalueProperty().addListener((observable, oldValue, newValue) -> owner.announcementPosition = newValue.doubleValue());
         Controllers.getRootPage().getMainPage().showRemoteAnnouncements(feed, announcementFeedOwner != owner);
         announcementFeedOwner = owner;
+    }
+
+    /// Makes a single-line title or date available in full, including on older JavaFX runtimes.
+    private static void showAnnouncementFullText(Label label) {
+        if (FXUtils.textTruncatedProperty(label) != null) {
+            FXUtils.showTooltipWhenTruncated(label);
+        } else {
+            Tooltip tooltip = new Tooltip();
+            tooltip.textProperty().bind(label.textProperty());
+            label.setTooltip(tooltip);
+        }
     }
 
     /// Schedules only local publication/expiry updates, including cleanup for previously loaded inactive instances.
