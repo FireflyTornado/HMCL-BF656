@@ -249,6 +249,13 @@ public final class RemoteContentSmoke {
         await(() -> launchedB.get() == 1);
         onFx(() -> {
             repo.setSelectedInstance(gameA);
+            firstAnnouncementToggle(scene).fire();
+            repo.setSelectedInstance(gameB);
+            repo.setSelectedInstance(gameA);
+            ButtonBase restoredToggle = firstAnnouncementToggle(scene);
+            require(restoredToggle.getAccessibleText().startsWith("展开公告"),
+                    "Returning to the same instance and revision must restore the saved collapse");
+            restoredToggle.fire();
             repo.setSelectedInstance(gameB);
             require(aChecks.get() == 2 && bChecks.get() == 1, "Successful selections must not recheck manifests after the explicit refresh");
             snapshot(scene, output.resolve("instance-B.png"));
@@ -659,17 +666,28 @@ public final class RemoteContentSmoke {
         require(!hasButton(first, "关闭") && !hasButton(first, "阅读全文"), "Cards must have no dismissal or full-text actions");
         double height = first.getHeight();
         ButtonBase toggle = (ButtonBase) java.util.Objects.requireNonNull(first.lookup(".toggle-icon"));
+        Node arrow = toggle.getGraphic();
         toggle.fire();
+        require(!firstBody.isManaged() && arrow.getRotate() == 0,
+                "With animation disabled, discarding the body and resetting its arrow must be immediate");
         snapshot(scene, output.resolve("announcement-collapsed.png"));
         require(!firstBody.isManaged() && secondBody.isManaged(), "Collapse must affect only its own card");
         require(first.getHeight() < height, "Collapsed cards must release their body height");
         toggle.fire();
+        require(firstBody.isManaged() && arrow.getRotate() == -180,
+                "With animation disabled, revealing the body and rotating its arrow must be immediate");
         double width = first.getWidth();
         scene.getRoot().resize(1300, 850);
         scene.getRoot().layout();
         require(first.getWidth() > width + 200, "Card width must grow with the window");
         scene.getRoot().resize(1000, 650);
         scene.getRoot().layout();
+    }
+
+    /// Finds the fixture's first toggle before the newly selected scroll pane has laid out its skin.
+    private static ButtonBase firstAnnouncementToggle(Scene scene) {
+        ScrollPane feed = (ScrollPane) java.util.Objects.requireNonNull(scene.getRoot().lookup("#bf656-announcement-feed"));
+        return (ButtonBase) java.util.Objects.requireNonNull(feed.getContent().lookup("#bf656-announcement-toggle-news"));
     }
 
     /// Runs one action on the FX thread with a bounded wait.

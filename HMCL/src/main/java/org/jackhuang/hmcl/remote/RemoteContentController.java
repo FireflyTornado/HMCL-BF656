@@ -28,7 +28,6 @@ import org.jackhuang.hmcl.game.HMCLGameInstance;
 import org.jackhuang.hmcl.setting.GameDirectoryManager;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.DialogUtils;
-import org.jackhuang.hmcl.ui.SVG;
 import org.jackhuang.hmcl.ui.construct.DialogAware;
 import org.jackhuang.hmcl.ui.construct.DialogCloseEvent;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -681,29 +680,25 @@ public final class RemoteContentController {
                 error.setText(text);
                 error.setManaged(true);
             }), error);
-            body.setVisible(!owner.collapsed.contains(key));
-            body.setManaged(body.isVisible());
             JFXButton toggle = new JFXButton();
             toggle.setId("bf656-announcement-toggle-" + item.id());
             toggle.getStyleClass().add("toggle-icon");
-            toggle.setGraphic((body.isVisible() ? SVG.KEYBOARD_ARROW_UP : SVG.KEYBOARD_ARROW_DOWN).createIcon(20));
-            toggle.setAccessibleText((body.isVisible() ? "收起公告：" : "展开公告：") + item.title());
+            AnnouncementBody disclosure = new AnnouncementBody(body, toggle, !owner.collapsed.contains(key));
+            toggle.setAccessibleText((disclosure.isExpanded() ? "收起公告：" : "展开公告：") + item.title());
             toggle.setOnAction(event -> {
-                boolean expanded = !body.isVisible();
+                boolean expanded = !disclosure.isExpanded();
                 if (expanded)
                     owner.collapsed.remove(key);
                 else
                     owner.collapsed.add(key);
-                body.setVisible(expanded);
-                body.setManaged(expanded);
-                toggle.setGraphic((expanded ? SVG.KEYBOARD_ARROW_UP : SVG.KEYBOARD_ARROW_DOWN).createIcon(20));
+                disclosure.setExpanded(expanded);
                 toggle.setAccessibleText((expanded ? "收起公告：" : "展开公告：") + item.title());
             });
             title.setCursor(Cursor.HAND);
             title.setOnMouseClicked(event -> toggle.fire());
             HBox header = new HBox(10, title, toggle);
             header.setAlignment(Pos.CENTER_LEFT);
-            VBox card = new VBox(10, header, body);
+            VBox card = new VBox(10, header, disclosure);
             card.getStyleClass().addAll("card", "announcement", "remote-announcement-card");
             card.setMinWidth(0);
             card.setMinHeight(Region.USE_PREF_SIZE);
