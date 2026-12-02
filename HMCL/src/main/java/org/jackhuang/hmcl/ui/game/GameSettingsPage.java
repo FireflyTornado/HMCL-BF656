@@ -643,6 +643,15 @@ public final class GameSettingsPage<S extends GameSettings> extends StackPane
             quickSublist.setSubtitle(i18n("settings.game.quick_play.subtitle"));
             quickSublist.setHasSubtitle(true);
 
+            if (!isPresetSetting) {
+                var instanceUpdaterPane = new LineSwitch();
+                instanceUpdaterPane.setTitle(i18n("bf656.instance_updater.enabled"));
+                instanceUpdaterPane.setSubtitle(i18n("bf656.instance_updater.enabled.subtitle"));
+                bindSettingBidirectional(instanceUpdaterPane.selectedProperty(),
+                        setting -> ((GameSettings.Instance) setting).useInstanceUpdaterProperty());
+                gameSettings.getContent().add(instanceUpdaterPane);
+            }
+
             var advancedLaunchSublist = new ComponentSublist(() -> {
                 var runningDirPane = new LinePane();
                 runningDirPane.setTitle(i18n("settings.game.running_directory"));

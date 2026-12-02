@@ -5,6 +5,7 @@ package org.jackhuang.hmcl.game;
 import com.jfoenix.controls.JFXButton;
 import javafx.stage.Stage;
 import org.jackhuang.hmcl.Launcher;
+import org.jackhuang.hmcl.bf656.BF656InstanceUpdater;
 import org.jackhuang.hmcl.remote.RemoteContentController;
 import org.jackhuang.hmcl.auth.*;
 import org.jackhuang.hmcl.auth.authlibinjector.AuthlibInjectorDownloadException;
@@ -72,7 +73,8 @@ public final class LauncherHelper {
 
     private final HMCLGameInstance gameInstance;
     private Account account;
-    private Path scriptFile;
+    /// The requested export path, or null when launching the game directly.
+    private @Nullable Path scriptFile;
     private final GameSettings.Effective setting;
     private LauncherVisibility launcherVisibility;
     private boolean showLogs;
@@ -123,15 +125,24 @@ public final class LauncherHelper {
         disableOfflineSkin = true;
     }
 
-    /// Starts this captured instance only after its own current agreement has been accepted.
+    /// Checks the captured instance's agreement before exporting a script or preparing to start the game.
     public void launch() {
         FXUtils.checkFxUserThread();
 
         RemoteContentController.beforeLaunch(gameInstance, () -> {
-            LOG.info("Launching game instance: " + gameInstance.getId());
-            Controllers.dialog(launchingStepsPane);
-            launch0();
+            if (scriptFile == null) {
+                BF656InstanceUpdater.beforeLaunch(gameInstance, this::showLaunchProgress);
+            } else {
+                showLaunchProgress();
+            }
         });
+    }
+
+    /// Opens the ordinary progress dialog and starts the launch pipeline after the preflight has completed.
+    private void showLaunchProgress() {
+        LOG.info("Launching game instance: " + gameInstance.getId());
+        Controllers.dialog(launchingStepsPane);
+        launch0();
     }
 
     public void makeLaunchScript(Path scriptFile) {

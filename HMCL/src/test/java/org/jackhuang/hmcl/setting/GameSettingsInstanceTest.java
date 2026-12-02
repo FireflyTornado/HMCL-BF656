@@ -26,6 +26,23 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /// Tests for instance-specific game settings.
 @NotNullByDefault
 public final class GameSettingsInstanceTest {
+    /// Legacy instances default to off; the updater preference persists only on instance settings.
+    @Test
+    public void storesInstanceUpdaterIndependentlyOfPresets() {
+        GameSettings.Instance instance = LauncherSettings.SETTINGS_GSON.fromJson("{}", GameSettings.Instance.class);
+        assertFalse(instance.useInstanceUpdaterProperty().getValue());
+        instance.useInstanceUpdaterProperty().setValue(true);
+        String json = LauncherSettings.SETTINGS_GSON.toJson(instance, GameSettings.Instance.class);
+        GameSettings.Instance restored = LauncherSettings.SETTINGS_GSON.fromJson(json, GameSettings.Instance.class);
+        assertTrue(restored.useInstanceUpdaterProperty().getValue());
+
+        GameSettings.Preset preset = new GameSettings.Preset(
+                GameSettingsPresetID.parse("game-settings-preset:123e4567-e89b-12d3-a456-426614174000"));
+        JsonObject presetJson = JsonParser.parseString(
+                LauncherSettings.SETTINGS_GSON.toJson(preset, GameSettings.Preset.class)).getAsJsonObject();
+        assertFalse(presetJson.has("useInstanceUpdater"));
+    }
+
     /// Bundled mode and portable path persist with independent payload inheritance from a preset.
     @Test
     public void inheritsAndPersistsBundledJava() {
