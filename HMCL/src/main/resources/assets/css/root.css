@@ -134,9 +134,21 @@
     -fx-font-weight: BOLD;
 }
 
-.remote-announcement-card .announcement-header:sticky {
-    -fx-background-color: -monet-surface-container-low;
+.announcement.remote-announcement-card {
+    -fx-padding: 0;
+}
+
+.remote-announcement-card .announcement-header,
+.remote-announcement-card .announcement-body {
+    -fx-background-color: -monet-surface-container-low-transparent-80;
     -fx-background-radius: 4;
+}
+
+.remote-announcement-card .announcement-header {
+    -fx-min-height: 44px;
+    -fx-pref-height: 44px;
+    -fx-max-height: 44px;
+    -fx-padding: 0 8px;
 }
 
 .announcement Text {

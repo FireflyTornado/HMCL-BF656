@@ -17,6 +17,8 @@ import javafx.scene.image.ImageView;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import javafx.scene.paint.Color;
+import javafx.scene.shape.Rectangle;
 import javafx.event.ActionEvent;
 import org.jackhuang.hmcl.Launcher;
 import org.jackhuang.hmcl.game.GameInstanceID;
@@ -685,7 +687,7 @@ public final class RemoteContentSmoke {
         scene.getRoot().layout();
     }
 
-    /// Verifies pinning, the next title pushing the previous one away, and the original fold action.
+    /// Verifies a full-height, translucent pinned title, a clean handoff, and the original fold action.
     private static void verifyStickyAnnouncementHeaders(Scene scene, Path output, ScrollPane feed,
                                                         VBox first, VBox second) throws Exception {
         Region firstHeader = (Region) first.getChildren().get(0);
@@ -694,37 +696,54 @@ public final class RemoteContentSmoke {
         double overflow = feed.getContent().getLayoutBounds().getHeight() - feed.getViewportBounds().getHeight();
         double firstTop = first.getLayoutY() + firstHeader.getLayoutY();
         double secondTop = second.getLayoutY() + secondHeader.getLayoutY();
-        require(overflow > secondTop + 20 && secondTop - firstTop > firstHeader.getHeight() + 60,
+        double headerHeight = firstHeader.getHeight();
+        var background = java.util.Objects.requireNonNull(firstHeader.getBackground());
+        Color color = (Color) background.getFills().get(0).getFill();
+        require(headerHeight == 44 && secondHeader.getHeight() == headerHeight
+                        && color.getOpacity() > 0 && color.getOpacity() < 1,
+                "Every regular title must be 44 pixels high with a translucent background");
+        require(overflow > secondTop + 20 && secondTop - firstTop > headerHeight + 100,
                 "The fixture must have scrolling space for both sticky headers");
 
-        feed.setVvalue((firstTop + 60) / overflow);
+        feed.setVvalue((firstTop + 100) / overflow);
         scene.getRoot().layout();
         double viewportTop = viewport.localToScene(0, 0).getY();
+        double headerBottom = viewportTop + headerHeight;
         require(Math.abs(firstHeader.localToScene(0, 0).getY() - viewportTop) <= 1,
                 "The current title must stay at the viewport top while its body scrolls");
+        var firstBody = (Region) first.getChildren().get(1);
+        Rectangle bodyClip = (Rectangle) java.util.Objects.requireNonNull(firstBody.getClip());
+        require(Math.abs(firstBody.localToScene(0, bodyClip.getY()).getY() - headerBottom) <= 1,
+                "Scrolling text must be clipped below the translucent title");
         snapshot(scene, output.resolve("announcement-sticky-header.png"));
+        require(firstHeader.getHeight() == headerHeight && background.equals(firstHeader.getBackground()),
+                "Pinning must preserve the normal title's height and background");
 
-        feed.setVvalue((secondTop - firstHeader.getHeight() / 2) / overflow);
+        feed.setVvalue((secondTop - headerHeight / 2) / overflow);
         scene.getRoot().layout();
-        double firstBottom = firstHeader.localToScene(0, firstHeader.getHeight()).getY();
-        double nextTop = secondHeader.localToScene(0, 0).getY();
-        require(firstHeader.localToScene(0, 0).getY() < viewportTop && nextTop > viewportTop
-                        && Math.abs(firstBottom - nextTop) <= 1,
-                "The next title must push the previous title out without overlapping");
+        Rectangle firstClip = (Rectangle) java.util.Objects.requireNonNull(firstHeader.getClip());
+        Rectangle nextClip = (Rectangle) java.util.Objects.requireNonNull(secondHeader.getClip());
+        require(Math.abs(firstHeader.localToScene(0, 0).getY() - viewportTop) <= 1
+                        && firstClip.getY() == 0 && firstClip.getHeight() == headerHeight,
+                "The pinned title must remain whole while the next title approaches the top");
+        require(Math.abs(secondHeader.localToScene(0, nextClip.getY()).getY() - headerBottom) <= 1,
+                "The next title must scroll under the pinned area without showing through it");
 
         feed.setVvalue((secondTop + 20) / overflow);
         scene.getRoot().layout();
         require(Math.abs(secondHeader.localToScene(0, 0).getY() - viewportTop) <= 1
-                        && firstHeader.getTranslateY() == 0,
-                "The second title must pin once the first has left");
+                        && firstHeader.getTranslateY() == 0 && nextClip.getY() == 0
+                        && nextClip.getHeight() == headerHeight && background.equals(secondHeader.getBackground()),
+                "The second title must take over with the same full height and background");
 
-        feed.setVvalue((firstTop + 60) / overflow);
+        feed.setVvalue((firstTop + 100) / overflow);
         scene.getRoot().layout();
         require(Math.abs(firstHeader.localToScene(0, 0).getY() - viewportTop) <= 1,
                 "Scrolling back must pin the first title again");
         ButtonBase toggle = (ButtonBase) java.util.Objects.requireNonNull(firstHeader.lookup(".toggle-icon"));
         toggle.fire();
-        require(!first.getChildren().get(1).isManaged() && second.getChildren().get(1).isManaged(),
+        require(!firstBody.isManaged() && second.getChildren().get(1).isManaged()
+                        && firstHeader.getHeight() == headerHeight && background.equals(firstHeader.getBackground()),
                 "The pinned title's original toggle must still collapse only its own body");
         feed.setVvalue(feed.getVmin());
         toggle.fire();

@@ -28,6 +28,7 @@ import org.jackhuang.hmcl.game.HMCLGameInstance;
 import org.jackhuang.hmcl.setting.GameDirectoryManager;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.DialogUtils;
+import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.ScrollUtils;
 import org.jackhuang.hmcl.ui.construct.DialogAware;
 import org.jackhuang.hmcl.ui.construct.DialogCloseEvent;
@@ -671,12 +672,15 @@ public final class RemoteContentController {
         for (RemoteContent.Item item : visible) {
             String key = manifest.key(item);
             Label title = heading((item.pinned() ? "[置顶] " : "") + item.title());
+            title.setWrapText(false);
             title.setMaxWidth(Double.MAX_VALUE);
+            FXUtils.showTooltipWhenTruncated(title);
             HBox.setHgrow(title, Priority.ALWAYS);
             Label error = new Label();
             error.setWrapText(true);
             error.setManaged(false);
             VBox body = new VBox(10);
+            body.setPadding(new Insets(8));
             if (!item.publishedAt().isEmpty())
                 body.getChildren().add(new Label(item.publishedAt()));
             body.getChildren().addAll(view(owner, manifest, item, text -> {
@@ -687,6 +691,7 @@ public final class RemoteContentController {
             toggle.setId("bf656-announcement-toggle-" + item.id());
             toggle.getStyleClass().add("toggle-icon");
             AnnouncementBody disclosure = new AnnouncementBody(body, toggle, !owner.collapsed.contains(key));
+            disclosure.getStyleClass().add("announcement-body");
             toggle.setAccessibleText((disclosure.isExpanded() ? "收起公告：" : "展开公告：") + item.title());
             toggle.setOnAction(event -> {
                 boolean expanded = !disclosure.isExpanded();
@@ -701,17 +706,21 @@ public final class RemoteContentController {
             title.setOnMouseClicked(event -> toggle.fire());
             HBox header = new HBox(10, title, toggle);
             header.setAlignment(Pos.CENTER_LEFT);
-            VBox card = new VBox(10, header, disclosure);
-            card.getStyleClass().addAll("card", "announcement", "remote-announcement-card");
+            header.getStyleClass().add("announcement-header");
+            VBox card = new VBox(4, header, disclosure);
+            card.getStyleClass().addAll("announcement", "remote-announcement-card");
             card.setMinWidth(0);
             card.setMinHeight(Region.USE_PREF_SIZE);
             card.setMaxWidth(Double.MAX_VALUE);
             entries.getChildren().add(card);
-            sections.add(new AnnouncementFeed.Section(card, header));
+            sections.add(new AnnouncementFeed.Section(card, header, disclosure));
         }
-        if (result.cached() && manifest == result.manifest())
-            entries.getChildren().add(new Label("离线缓存 · 上次同步 " + time(result.checkedAt())));
-        AnnouncementFeed feed = new AnnouncementFeed(entries, List.copyOf(sections));
+        @Nullable Label footer = null;
+        if (result.cached() && manifest == result.manifest()) {
+            footer = new Label("离线缓存 · 上次同步 " + time(result.checkedAt()));
+            entries.getChildren().add(footer);
+        }
+        AnnouncementFeed feed = new AnnouncementFeed(entries, List.copyOf(sections), footer);
         feed.setVvalue(owner.announcementPosition);
         feed.vvalueProperty().addListener((observable, oldValue, newValue) -> owner.announcementPosition = newValue.doubleValue());
         Controllers.getRootPage().getMainPage().showRemoteAnnouncements(feed, announcementFeedOwner != owner);
