@@ -14,9 +14,13 @@ import javafx.scene.control.CheckBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.image.ImageView;
+import javafx.scene.image.WritableImage;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import javafx.scene.paint.Color;
+import javafx.scene.shape.Rectangle;
+import javafx.scene.text.Text;
 import javafx.event.ActionEvent;
 import org.jackhuang.hmcl.Launcher;
 import org.jackhuang.hmcl.game.GameInstanceID;
@@ -56,6 +60,8 @@ import java.util.function.BooleanSupplier;
 public final class RemoteContentSmoke {
     /// Editable remote introduction displayed before the protocol body in the scene fixtures.
     private static final String INTRODUCTION = "游玩本服务器前，请仔细阅读下方的用户协议。";
+    /// Raw ISO offset timestamp shown by the first announcement.
+    private static final String ANNOUNCEMENT_DATE = "2026-12-02T00:00:00+08:00";
     /// Prevents construction of this standalone verifier.
     private RemoteContentSmoke() { }
 
@@ -249,6 +255,13 @@ public final class RemoteContentSmoke {
         await(() -> launchedB.get() == 1);
         onFx(() -> {
             repo.setSelectedInstance(gameA);
+            firstAnnouncementToggle(scene).fire();
+            repo.setSelectedInstance(gameB);
+            repo.setSelectedInstance(gameA);
+            ButtonBase restoredToggle = firstAnnouncementToggle(scene);
+            require(restoredToggle.getAccessibleText().startsWith("展开公告"),
+                    "Returning to the same instance and revision must restore the saved collapse");
+            restoredToggle.fire();
             repo.setSelectedInstance(gameB);
             require(aChecks.get() == 2 && bChecks.get() == 1, "Successful selections must not recheck manifests after the explicit refresh");
             snapshot(scene, output.resolve("instance-B.png"));
@@ -276,10 +289,13 @@ public final class RemoteContentSmoke {
     /// Creates a public fixture catalog with one notice and one local-document protocol.
     private static JsonObject catalog(String key, String markdown, byte[] image) {
         JsonObject root = ContentFixtures.markdown(key, markdown, image);
-        JsonObject second = root.getAsJsonArray("announcements").get(0).getAsJsonObject().deepCopy();
+        JsonArray announcements = root.getAsJsonArray("announcements");
+        JsonObject first = announcements.get(0).getAsJsonObject();
+        JsonObject second = first.deepCopy();
+        first.addProperty("publishedAt", ANNOUNCEMENT_DATE);
         second.addProperty("id", "second-news");
         second.addProperty("title", "第二条独立公告");
-        root.getAsJsonArray("announcements").add(second);
+        announcements.add(second);
         root.getAsJsonObject("agreement").addProperty("content", "请阅读<a href='client/documents/用户协议.html'>本实例协议</a>。不同意只取消本次启动。");
         root.getAsJsonObject("agreement").addProperty("introduction", INTRODUCTION);
         JsonObject notice = new JsonObject();
@@ -358,7 +374,7 @@ public final class RemoteContentSmoke {
         snapshot(scene, output.resolve("announcement-loading.png"));
         var home = Controllers.getRootPage().getMainPage();
         var insets = home.getInsets();
-        var margin = java.util.Objects.requireNonNull(StackPane.getMargin(slot));
+        var margin = java.util.Objects.requireNonNull(StackPane.getMargin(slot.getParent()));
         require(Math.abs(slot.getWidth() - (home.getWidth() - insets.getLeft() - insets.getRight())) <= 1
                         && Math.abs(slot.getHeight() - (home.getHeight() - insets.getTop() - insets.getBottom()
                         - margin.getBottom())) <= 1,
@@ -651,25 +667,168 @@ public final class RemoteContentSmoke {
         require(entries.getChildren().size() == 2, "All active announcements must be shown");
         VBox first = (VBox) entries.getChildren().get(0);
         VBox second = (VBox) entries.getChildren().get(1);
+        Region firstHeader = (Region) first.getChildren().get(0);
         Region firstBody = (Region) first.getChildren().get(1);
         Region secondBody = (Region) second.getChildren().get(1);
+        Label publishedAt = (Label) java.util.Objects.requireNonNull(firstHeader.lookup(".announcement-published-at"));
+        ButtonBase toggle = (ButtonBase) java.util.Objects.requireNonNull(firstHeader.lookup(".toggle-icon"));
+        require(ANNOUNCEMENT_DATE.equals(publishedAt.getText())
+                        && publishedAt.getBoundsInParent().getMaxX() < toggle.getBoundsInParent().getMinX(),
+                "The raw publication date must be in the header immediately before the arrow");
+        require(second.lookup(".announcement-published-at") == null
+                        && firstBody.lookupAll(".label").stream()
+                        .noneMatch(node -> node instanceof Label label && ANNOUNCEMENT_DATE.equals(label.getText())),
+                "Undated cards must omit the date and dated cards must only display it in the header");
         require(firstBody.isManaged() && secondBody.isManaged(), "Every card must start expanded");
         require(first.lookupAll(".scroll-pane").isEmpty(), "Cards must not contain nested scrollbars");
         require(first.getWidth() >= feed.getViewportBounds().getWidth() - 20, "Cards must fill the viewport width");
         require(!hasButton(first, "关闭") && !hasButton(first, "阅读全文"), "Cards must have no dismissal or full-text actions");
+        verifyStickyAnnouncementHeaders(scene, output, feed, first, second);
         double height = first.getHeight();
-        ButtonBase toggle = (ButtonBase) java.util.Objects.requireNonNull(first.lookup(".toggle-icon"));
+        Node arrow = toggle.getGraphic();
         toggle.fire();
+        require(!firstBody.isManaged() && arrow.getRotate() == 0,
+                "With animation disabled, discarding the body and resetting its arrow must be immediate");
         snapshot(scene, output.resolve("announcement-collapsed.png"));
         require(!firstBody.isManaged() && secondBody.isManaged(), "Collapse must affect only its own card");
+        require(publishedAt.isVisible() && publishedAt.getParent() == firstHeader && publishedAt.getWidth() > 0,
+                "The date must remain in the collapsed title bar");
         require(first.getHeight() < height, "Collapsed cards must release their body height");
         toggle.fire();
+        require(firstBody.isManaged() && arrow.getRotate() == -180,
+                "With animation disabled, revealing the body and rotating its arrow must be immediate");
         double width = first.getWidth();
         scene.getRoot().resize(1300, 850);
         scene.getRoot().layout();
         require(first.getWidth() > width + 200, "Card width must grow with the window");
+        Label title = (Label) firstHeader.getChildrenUnmodifiable().get(0);
+        String originalTitle = title.getText();
+        title.setText(originalTitle + "：一条需要在窄窗口中省略的长标题".repeat(8));
+        scene.getRoot().resize(620, 650);
+        scene.getRoot().layout();
+        Text visiblePrefix = new Text(originalTitle.substring(0, 2) + title.getEllipsisString());
+        visiblePrefix.setFont(title.getFont());
+        double minimumTitleWidth = Math.ceil(visiblePrefix.getLayoutBounds().getWidth())
+                + title.getInsets().getLeft() + title.getInsets().getRight();
+        require(title.getWidth() >= minimumTitleWidth && title.getWidth() < title.prefWidth(-1)
+                        && publishedAt.getWidth() >= publishedAt.prefWidth(-1) - 1
+                        && toggle.getBoundsInParent().getMaxX() <= firstHeader.getWidth() - firstHeader.getInsets().getRight() + 1,
+                "The narrow header must show at least two title characters and an ellipsis, the full date, and the arrow");
+        writeSnapshot(scene.getRoot().snapshot(null, new WritableImage(620, 650)),
+                output.resolve("announcement-narrow-long-title.png"));
+        title.setText(originalTitle);
         scene.getRoot().resize(1000, 650);
         scene.getRoot().layout();
+    }
+
+    /// Verifies a full-height, translucent pinned title, a clean handoff, and the original fold action.
+    private static void verifyStickyAnnouncementHeaders(Scene scene, Path output, ScrollPane feed,
+                                                        VBox first, VBox second) throws Exception {
+        Region firstHeader = (Region) first.getChildren().get(0);
+        Region firstBody = (Region) first.getChildren().get(1);
+        Region secondHeader = (Region) second.getChildren().get(0);
+        Node viewport = java.util.Objects.requireNonNull(feed.lookup(".viewport"));
+        double overflow = feed.getContent().getLayoutBounds().getHeight() - feed.getViewportBounds().getHeight();
+        double firstTop = first.getLayoutY() + firstHeader.getLayoutY();
+        double secondTop = second.getLayoutY() + secondHeader.getLayoutY();
+        double headerHeight = firstHeader.getHeight();
+        var background = java.util.Objects.requireNonNull(firstHeader.getBackground());
+        Color color = (Color) background.getFills().get(0).getFill();
+        require(headerHeight == 44 && secondHeader.getHeight() == headerHeight
+                        && color.getOpacity() > 0 && color.getOpacity() < 1,
+                "Every regular title must be 44 pixels high with a translucent background");
+        verifyAnnouncementJoin(firstHeader, firstBody);
+        require(overflow > secondTop + 20 && secondTop - firstTop > headerHeight + 100,
+                "The fixture must have scrolling space for both sticky headers");
+
+        double viewportTop = viewport.localToScene(0, 0).getY();
+        double initialHeaderTop = firstHeader.localToScene(0, 0).getY();
+        double initialBodyTop = firstBody.localToScene(0, 0).getY();
+        require(feed.getInsets().getTop() == 4 && Math.abs(initialHeaderTop - viewportTop) <= 0.01,
+                "The first title must start at the pinning line with the top inset outside the viewport");
+        for (int pixels = 1; pixels <= 4; pixels++) {
+            feed.setVvalue(pixels / overflow);
+            scene.getRoot().layout();
+            require(Math.abs(firstHeader.localToScene(0, 0).getY() - initialHeaderTop) <= 0.01
+                            && Math.abs(initialBodyTop - firstBody.localToScene(0, 0).getY() - pixels) <= 0.01,
+                    "The title must stay still from the first pixel of body scrolling");
+        }
+
+        feed.setVvalue((firstTop + 100) / overflow);
+        scene.getRoot().layout();
+        double headerBottom = viewportTop + headerHeight;
+        require(Math.abs(firstHeader.localToScene(0, 0).getY() - viewportTop) <= 1,
+                "The current title must stay at the viewport top while its body scrolls");
+        Label pinnedDate = (Label) java.util.Objects.requireNonNull(firstHeader.lookup(".announcement-published-at"));
+        require(ANNOUNCEMENT_DATE.equals(pinnedDate.getText()) && pinnedDate.getWidth() > 0
+                        && pinnedDate.localToScene(0, 0).getY() >= viewportTop
+                        && pinnedDate.localToScene(0, pinnedDate.getHeight()).getY() <= headerBottom,
+                "The date must remain visible in the pinned header");
+        Rectangle bodyClip = (Rectangle) java.util.Objects.requireNonNull(firstBody.getClip());
+        require(Math.abs(firstBody.localToScene(0, bodyClip.getY()).getY() - headerBottom) <= 1,
+                "Scrolling text must be clipped below the translucent title");
+        snapshot(scene, output.resolve("announcement-sticky-header.png"));
+        require(firstHeader.getHeight() == headerHeight && background.equals(firstHeader.getBackground()),
+                "Pinning must preserve the normal title's height and background");
+        verifyAnnouncementJoin(firstHeader, firstBody);
+
+        feed.setVvalue((secondTop - headerHeight / 2) / overflow);
+        scene.getRoot().layout();
+        Rectangle firstClip = (Rectangle) java.util.Objects.requireNonNull(firstHeader.getClip());
+        Rectangle nextClip = (Rectangle) java.util.Objects.requireNonNull(secondHeader.getClip());
+        require(Math.abs(firstHeader.localToScene(0, 0).getY() - viewportTop) <= 1
+                        && firstClip.getY() == 0 && firstClip.getHeight() == headerHeight,
+                "The pinned title must remain whole while the next title approaches the top");
+        require(Math.abs(secondHeader.localToScene(0, nextClip.getY()).getY() - headerBottom) <= 1,
+                "The next title must scroll under the pinned area without showing through it");
+
+        feed.setVvalue((secondTop + 20) / overflow);
+        scene.getRoot().layout();
+        require(Math.abs(secondHeader.localToScene(0, 0).getY() - viewportTop) <= 1
+                        && firstHeader.getTranslateY() == 0 && nextClip.getY() == 0
+                        && nextClip.getHeight() == headerHeight && background.equals(secondHeader.getBackground()),
+                "The second title must take over with the same full height and background");
+
+        feed.setVvalue((firstTop + 100) / overflow);
+        scene.getRoot().layout();
+        require(Math.abs(firstHeader.localToScene(0, 0).getY() - viewportTop) <= 1,
+                "Scrolling back must pin the first title again");
+        ButtonBase toggle = (ButtonBase) java.util.Objects.requireNonNull(firstHeader.lookup(".toggle-icon"));
+        toggle.fire();
+        scene.getRoot().applyCss();
+        var collapsedFill = java.util.Objects.requireNonNull(firstHeader.getBackground()).getFills().get(0);
+        require(!firstBody.isManaged() && second.getChildren().get(1).isManaged()
+                        && firstHeader.getHeight() == headerHeight && color.equals(collapsedFill.getFill())
+                        && collapsedFill.getRadii().getBottomLeftHorizontalRadius() == 4
+                        && collapsedFill.getRadii().getBottomRightHorizontalRadius() == 4,
+                "Collapsing must restore the title's rounded lower corners and preserve its height and color");
+        feed.setVvalue(feed.getVmin());
+        toggle.fire();
+        scene.getRoot().layout();
+        require(firstHeader.getTranslateY() == 0 && secondHeader.getTranslateY() == 0,
+                "Returning to the top must restore both original header positions");
+    }
+
+    /// Checks the visible seam between the title and body, including when the body's top is clipped.
+    private static void verifyAnnouncementJoin(Region header, Region body) {
+        Rectangle bodyClip = (Rectangle) java.util.Objects.requireNonNull(body.getClip());
+        double headerBottom = header.localToScene(0, header.getHeight()).getY();
+        double visibleBodyTop = body.localToScene(0, bodyClip.getY()).getY();
+        var titleFill = java.util.Objects.requireNonNull(header.getBackground()).getFills().get(0);
+        var bodyFill = java.util.Objects.requireNonNull(body.getBackground()).getFills().get(0);
+        require(Math.abs(headerBottom - visibleBodyTop) <= 0.01 && titleFill.getFill().equals(bodyFill.getFill()),
+                "The title and body must meet directly with the same translucent fill");
+        require(titleFill.getRadii().getBottomLeftHorizontalRadius() == 0
+                        && titleFill.getRadii().getBottomRightHorizontalRadius() == 0
+                        && bodyFill.getRadii().getTopLeftHorizontalRadius() == 0
+                        && bodyFill.getRadii().getTopRightHorizontalRadius() == 0,
+                "Round corners must stay off the seam of an open card");
+    }
+
+    /// Finds the fixture's first toggle before the newly selected scroll pane has laid out its skin.
+    private static ButtonBase firstAnnouncementToggle(Scene scene) {
+        ScrollPane feed = (ScrollPane) java.util.Objects.requireNonNull(scene.getRoot().lookup("#bf656-announcement-feed"));
+        return (ButtonBase) java.util.Objects.requireNonNull(feed.getContent().lookup("#bf656-announcement-toggle-news"));
     }
 
     /// Runs one action on the FX thread with a bounded wait.
@@ -713,7 +872,11 @@ public final class RemoteContentSmoke {
     private static void snapshot(Scene scene, Path path) throws Exception {
         scene.getRoot().applyCss();
         scene.getRoot().layout();
-        var image = scene.snapshot(null);
+        writeSnapshot(scene.snapshot(null), path);
+    }
+
+    /// Saves a JavaFX snapshot at its rendered size.
+    private static void writeSnapshot(WritableImage image, Path path) throws Exception {
         BufferedImage bitmap = new BufferedImage((int) image.getWidth(), (int) image.getHeight(), BufferedImage.TYPE_INT_ARGB);
         for (int y = 0; y < bitmap.getHeight(); y++) {
             for (int x = 0; x < bitmap.getWidth(); x++)

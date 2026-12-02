@@ -9,6 +9,7 @@ import com.jfoenix.controls.JFXSpinner;
 import javafx.animation.PauseTransition;
 import javafx.application.Platform;
 import javafx.beans.InvalidationListener;
+import javafx.beans.binding.Bindings;
 import javafx.beans.value.ChangeListener;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -16,6 +17,7 @@ import javafx.scene.Cursor;
 import javafx.scene.Node;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
+import javafx.scene.control.Tooltip;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.HBox;
@@ -28,7 +30,8 @@ import org.jackhuang.hmcl.game.HMCLGameInstance;
 import org.jackhuang.hmcl.setting.GameDirectoryManager;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.DialogUtils;
-import org.jackhuang.hmcl.ui.SVG;
+import org.jackhuang.hmcl.ui.FXUtils;
+import org.jackhuang.hmcl.ui.ScrollUtils;
 import org.jackhuang.hmcl.ui.construct.DialogAware;
 import org.jackhuang.hmcl.ui.construct.DialogCloseEvent;
 import org.jetbrains.annotations.NotNullByDefault;
@@ -40,6 +43,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -66,6 +70,8 @@ public final class RemoteContentController {
     private @Nullable Session current;
     /// Reused while the selected instance has no announcement ready to display.
     private @Nullable StackPane announcementLoading;
+    /// Session whose ready feed is displayed, or null while the announcement area is empty or loading.
+    private @Nullable Session announcementFeedOwner;
     /// Selection changes invalidate pending launches.
     private long epoch;
     /// One captured launch awaiting network data or user consent.
@@ -654,7 +660,8 @@ public final class RemoteContentController {
             placeholder.setMouseTransparent(true);
             announcementLoading = placeholder;
         }
-        Controllers.getRootPage().getMainPage().setRemoteAnnouncements(loading ? announcementLoading : null);
+        announcementFeedOwner = null;
+        Controllers.getRootPage().getMainPage().setRemoteAnnouncementPlaceholder(loading ? announcementLoading : null);
     }
 
     /// Builds the existing scrollable feed from the manifest that owns the displayed files.
@@ -662,62 +669,85 @@ public final class RemoteContentController {
                                         @Unmodifiable List<RemoteContent.Item> visible) {
         VBox entries = new VBox(14);
         entries.setMinWidth(0);
-        entries.setPadding(new Insets(4, 10, 10, 4));
+        entries.setPadding(new Insets(0, 10, 10, 4));
+        List<AnnouncementFeed.Section> sections = new ArrayList<>();
         for (RemoteContent.Item item : visible) {
             String key = manifest.key(item);
             Label title = heading((item.pinned() ? "[置顶] " : "") + item.title());
+            title.setWrapText(false);
             title.setMaxWidth(Double.MAX_VALUE);
+            showAnnouncementFullText(title);
             HBox.setHgrow(title, Priority.ALWAYS);
             Label error = new Label();
             error.setWrapText(true);
             error.setManaged(false);
             VBox body = new VBox(10);
-            if (!item.publishedAt().isEmpty())
-                body.getChildren().add(new Label(item.publishedAt()));
+            body.setPadding(new Insets(8));
             body.getChildren().addAll(view(owner, manifest, item, text -> {
                 error.setText(text);
                 error.setManaged(true);
             }), error);
-            body.setVisible(!owner.collapsed.contains(key));
-            body.setManaged(body.isVisible());
             JFXButton toggle = new JFXButton();
             toggle.setId("bf656-announcement-toggle-" + item.id());
             toggle.getStyleClass().add("toggle-icon");
-            toggle.setGraphic((body.isVisible() ? SVG.KEYBOARD_ARROW_UP : SVG.KEYBOARD_ARROW_DOWN).createIcon(20));
-            toggle.setAccessibleText((body.isVisible() ? "收起公告：" : "展开公告：") + item.title());
+            AnnouncementBody disclosure = new AnnouncementBody(body, toggle, !owner.collapsed.contains(key));
+            disclosure.getStyleClass().add("announcement-body");
+            toggle.setAccessibleText((disclosure.isExpanded() ? "收起公告：" : "展开公告：") + item.title());
             toggle.setOnAction(event -> {
-                boolean expanded = !body.isVisible();
+                boolean expanded = !disclosure.isExpanded();
                 if (expanded)
                     owner.collapsed.remove(key);
                 else
                     owner.collapsed.add(key);
-                body.setVisible(expanded);
-                body.setManaged(expanded);
-                toggle.setGraphic((expanded ? SVG.KEYBOARD_ARROW_UP : SVG.KEYBOARD_ARROW_DOWN).createIcon(20));
+                disclosure.setExpanded(expanded);
                 toggle.setAccessibleText((expanded ? "收起公告：" : "展开公告：") + item.title());
             });
             title.setCursor(Cursor.HAND);
             title.setOnMouseClicked(event -> toggle.fire());
-            HBox header = new HBox(10, title, toggle);
+            HBox header = new HBox(10, title);
             header.setAlignment(Pos.CENTER_LEFT);
-            VBox card = new VBox(10, header, body);
-            card.getStyleClass().addAll("card", "announcement", "remote-announcement-card");
+            header.getStyleClass().add("announcement-header");
+            if (!item.publishedAt().isEmpty()) {
+                Label publishedAt = new Label(item.publishedAt());
+                publishedAt.getStyleClass().add("announcement-published-at");
+                var widthLimit = header.widthProperty().divide(2);
+                publishedAt.maxWidthProperty().bind(widthLimit);
+                // Reserve the date's width first while leaving room for the title in a narrow window.
+                publishedAt.minWidthProperty().bind(Bindings.createDoubleBinding(
+                        () -> Math.min(publishedAt.prefWidth(-1), widthLimit.get()), widthLimit, publishedAt.fontProperty()));
+                showAnnouncementFullText(publishedAt);
+                header.getChildren().add(publishedAt);
+            }
+            header.getChildren().add(toggle);
+            VBox card = new VBox(header, disclosure);
+            card.getStyleClass().addAll("announcement", "remote-announcement-card");
             card.setMinWidth(0);
             card.setMinHeight(Region.USE_PREF_SIZE);
             card.setMaxWidth(Double.MAX_VALUE);
             entries.getChildren().add(card);
+            sections.add(new AnnouncementFeed.Section(card, header, disclosure));
         }
-        if (result.cached() && manifest == result.manifest())
-            entries.getChildren().add(new Label("离线缓存 · 上次同步 " + time(result.checkedAt())));
-        ScrollPane feed = new ScrollPane(entries);
-        feed.setId("bf656-announcement-feed");
-        feed.setFitToWidth(true);
-        feed.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
-        feed.setMinSize(0, 0);
-        feed.setMaxSize(Double.MAX_VALUE, Double.MAX_VALUE);
+        @Nullable Label footer = null;
+        if (result.cached() && manifest == result.manifest()) {
+            footer = new Label("离线缓存 · 上次同步 " + time(result.checkedAt()));
+            entries.getChildren().add(footer);
+        }
+        AnnouncementFeed feed = new AnnouncementFeed(entries, List.copyOf(sections), footer);
         feed.setVvalue(owner.announcementPosition);
         feed.vvalueProperty().addListener((observable, oldValue, newValue) -> owner.announcementPosition = newValue.doubleValue());
-        Controllers.getRootPage().getMainPage().setRemoteAnnouncements(feed);
+        Controllers.getRootPage().getMainPage().showRemoteAnnouncements(feed, announcementFeedOwner != owner);
+        announcementFeedOwner = owner;
+    }
+
+    /// Makes a single-line title or date available in full, including on older JavaFX runtimes.
+    private static void showAnnouncementFullText(Label label) {
+        if (FXUtils.textTruncatedProperty(label) != null) {
+            FXUtils.showTooltipWhenTruncated(label);
+        } else {
+            Tooltip tooltip = new Tooltip();
+            tooltip.textProperty().bind(label.textProperty());
+            label.setTooltip(tooltip);
+        }
     }
 
     /// Schedules only local publication/expiry updates, including cleanup for previously loaded inactive instances.
@@ -966,6 +996,7 @@ public final class RemoteContentController {
         scroll.setPrefViewportHeight(height);
         scroll.setMinHeight(80);
         VBox.setVgrow(scroll, Priority.ALWAYS);
+        ScrollUtils.installSmoothScrolling(scroll);
         return scroll;
     }
 
@@ -981,6 +1012,7 @@ public final class RemoteContentController {
             setPrefViewportWidth(550);
             setMinHeight(0);
             VBox.setVgrow(this, Priority.ALWAYS);
+            ScrollUtils.installSmoothScrolling(this);
         }
 
         /// Uses the actual document's wrapping height, including viewport padding, for natural dialog sizing.

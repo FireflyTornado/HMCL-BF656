@@ -134,6 +134,36 @@
     -fx-font-weight: BOLD;
 }
 
+.announcement.remote-announcement-card {
+    -fx-padding: 0;
+}
+
+.remote-announcement-card .announcement-header,
+.remote-announcement-card .announcement-body {
+    -fx-background-color: -monet-surface-container-low-transparent-80;
+}
+
+.remote-announcement-card .announcement-header {
+    -fx-background-radius: 4;
+    -fx-min-height: 44px;
+    -fx-pref-height: 44px;
+    -fx-max-height: 44px;
+    -fx-padding: 0 8px;
+}
+
+.remote-announcement-card .announcement-header:joined {
+    -fx-background-radius: 4 4 0 0;
+}
+
+.remote-announcement-card .announcement-published-at {
+    -fx-text-fill: -monet-on-surface-variant;
+    -fx-font-size: 12px;
+}
+
+.remote-announcement-card .announcement-body {
+    -fx-background-radius: 0 0 4 4;
+}
+
 .announcement Text {
     -fx-fill: -monet-on-surface;
     -fx-font-size: 13px;
@@ -2036,6 +2066,10 @@
     -fx-background-insets: 0;
     -fx-padding: 0;
     -fx-snap-to-pixel: false;
+}
+
+#bf656-announcement-feed {
+    -fx-padding: 4px 0 0 0;
 }
 
 .scroll-pane:focused {
