@@ -134,6 +134,11 @@
     -fx-font-weight: BOLD;
 }
 
+.remote-announcement-card .announcement-header:sticky {
+    -fx-background-color: -monet-surface-container-low;
+    -fx-background-radius: 4;
+}
+
 .announcement Text {
     -fx-fill: -monet-on-surface;
     -fx-font-size: 13px;

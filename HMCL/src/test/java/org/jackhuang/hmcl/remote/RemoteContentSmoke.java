@@ -664,6 +664,7 @@ public final class RemoteContentSmoke {
         require(first.lookupAll(".scroll-pane").isEmpty(), "Cards must not contain nested scrollbars");
         require(first.getWidth() >= feed.getViewportBounds().getWidth() - 20, "Cards must fill the viewport width");
         require(!hasButton(first, "关闭") && !hasButton(first, "阅读全文"), "Cards must have no dismissal or full-text actions");
+        verifyStickyAnnouncementHeaders(scene, output, feed, first, second);
         double height = first.getHeight();
         ButtonBase toggle = (ButtonBase) java.util.Objects.requireNonNull(first.lookup(".toggle-icon"));
         Node arrow = toggle.getGraphic();
@@ -682,6 +683,54 @@ public final class RemoteContentSmoke {
         require(first.getWidth() > width + 200, "Card width must grow with the window");
         scene.getRoot().resize(1000, 650);
         scene.getRoot().layout();
+    }
+
+    /// Verifies pinning, the next title pushing the previous one away, and the original fold action.
+    private static void verifyStickyAnnouncementHeaders(Scene scene, Path output, ScrollPane feed,
+                                                        VBox first, VBox second) throws Exception {
+        Region firstHeader = (Region) first.getChildren().get(0);
+        Region secondHeader = (Region) second.getChildren().get(0);
+        Node viewport = java.util.Objects.requireNonNull(feed.lookup(".viewport"));
+        double overflow = feed.getContent().getLayoutBounds().getHeight() - feed.getViewportBounds().getHeight();
+        double firstTop = first.getLayoutY() + firstHeader.getLayoutY();
+        double secondTop = second.getLayoutY() + secondHeader.getLayoutY();
+        require(overflow > secondTop + 20 && secondTop - firstTop > firstHeader.getHeight() + 60,
+                "The fixture must have scrolling space for both sticky headers");
+
+        feed.setVvalue((firstTop + 60) / overflow);
+        scene.getRoot().layout();
+        double viewportTop = viewport.localToScene(0, 0).getY();
+        require(Math.abs(firstHeader.localToScene(0, 0).getY() - viewportTop) <= 1,
+                "The current title must stay at the viewport top while its body scrolls");
+        snapshot(scene, output.resolve("announcement-sticky-header.png"));
+
+        feed.setVvalue((secondTop - firstHeader.getHeight() / 2) / overflow);
+        scene.getRoot().layout();
+        double firstBottom = firstHeader.localToScene(0, firstHeader.getHeight()).getY();
+        double nextTop = secondHeader.localToScene(0, 0).getY();
+        require(firstHeader.localToScene(0, 0).getY() < viewportTop && nextTop > viewportTop
+                        && Math.abs(firstBottom - nextTop) <= 1,
+                "The next title must push the previous title out without overlapping");
+
+        feed.setVvalue((secondTop + 20) / overflow);
+        scene.getRoot().layout();
+        require(Math.abs(secondHeader.localToScene(0, 0).getY() - viewportTop) <= 1
+                        && firstHeader.getTranslateY() == 0,
+                "The second title must pin once the first has left");
+
+        feed.setVvalue((firstTop + 60) / overflow);
+        scene.getRoot().layout();
+        require(Math.abs(firstHeader.localToScene(0, 0).getY() - viewportTop) <= 1,
+                "Scrolling back must pin the first title again");
+        ButtonBase toggle = (ButtonBase) java.util.Objects.requireNonNull(firstHeader.lookup(".toggle-icon"));
+        toggle.fire();
+        require(!first.getChildren().get(1).isManaged() && second.getChildren().get(1).isManaged(),
+                "The pinned title's original toggle must still collapse only its own body");
+        feed.setVvalue(feed.getVmin());
+        toggle.fire();
+        scene.getRoot().layout();
+        require(firstHeader.getTranslateY() == 0 && secondHeader.getTranslateY() == 0,
+                "Returning to the top must restore both original header positions");
     }
 
     /// Finds the fixture's first toggle before the newly selected scroll pane has laid out its skin.

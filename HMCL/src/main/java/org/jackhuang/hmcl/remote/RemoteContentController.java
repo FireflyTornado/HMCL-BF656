@@ -39,6 +39,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -665,6 +666,7 @@ public final class RemoteContentController {
         VBox entries = new VBox(14);
         entries.setMinWidth(0);
         entries.setPadding(new Insets(4, 10, 10, 4));
+        List<AnnouncementFeed.Section> sections = new ArrayList<>();
         for (RemoteContent.Item item : visible) {
             String key = manifest.key(item);
             Label title = heading((item.pinned() ? "[置顶] " : "") + item.title());
@@ -704,15 +706,11 @@ public final class RemoteContentController {
             card.setMinHeight(Region.USE_PREF_SIZE);
             card.setMaxWidth(Double.MAX_VALUE);
             entries.getChildren().add(card);
+            sections.add(new AnnouncementFeed.Section(card, header));
         }
         if (result.cached() && manifest == result.manifest())
             entries.getChildren().add(new Label("离线缓存 · 上次同步 " + time(result.checkedAt())));
-        ScrollPane feed = new ScrollPane(entries);
-        feed.setId("bf656-announcement-feed");
-        feed.setFitToWidth(true);
-        feed.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
-        feed.setMinSize(0, 0);
-        feed.setMaxSize(Double.MAX_VALUE, Double.MAX_VALUE);
+        AnnouncementFeed feed = new AnnouncementFeed(entries, List.copyOf(sections));
         feed.setVvalue(owner.announcementPosition);
         feed.vvalueProperty().addListener((observable, oldValue, newValue) -> owner.announcementPosition = newValue.doubleValue());
         Controllers.getRootPage().getMainPage().showRemoteAnnouncements(feed, announcementFeedOwner != owner);
