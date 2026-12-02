@@ -14,11 +14,13 @@ import javafx.scene.control.CheckBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.image.ImageView;
+import javafx.scene.image.WritableImage;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.scene.paint.Color;
 import javafx.scene.shape.Rectangle;
+import javafx.scene.text.Text;
 import javafx.event.ActionEvent;
 import org.jackhuang.hmcl.Launcher;
 import org.jackhuang.hmcl.game.GameInstanceID;
@@ -704,10 +706,16 @@ public final class RemoteContentSmoke {
         title.setText(originalTitle + "：一条需要在窄窗口中省略的长标题".repeat(8));
         scene.getRoot().resize(620, 650);
         scene.getRoot().layout();
-        require(title.getWidth() < title.prefWidth(-1)
+        Text visiblePrefix = new Text(originalTitle.substring(0, 2) + title.getEllipsisString());
+        visiblePrefix.setFont(title.getFont());
+        double minimumTitleWidth = Math.ceil(visiblePrefix.getLayoutBounds().getWidth())
+                + title.getInsets().getLeft() + title.getInsets().getRight();
+        require(title.getWidth() >= minimumTitleWidth && title.getWidth() < title.prefWidth(-1)
                         && publishedAt.getWidth() >= publishedAt.prefWidth(-1) - 1
                         && toggle.getBoundsInParent().getMaxX() <= firstHeader.getWidth() - firstHeader.getInsets().getRight() + 1,
-                "A long title must truncate before the date or arrow loses its room");
+                "The narrow header must show at least two title characters and an ellipsis, the full date, and the arrow");
+        writeSnapshot(scene.getRoot().snapshot(null, new WritableImage(620, 650)),
+                output.resolve("announcement-narrow-long-title.png"));
         title.setText(originalTitle);
         scene.getRoot().resize(1000, 650);
         scene.getRoot().layout();
@@ -864,7 +872,11 @@ public final class RemoteContentSmoke {
     private static void snapshot(Scene scene, Path path) throws Exception {
         scene.getRoot().applyCss();
         scene.getRoot().layout();
-        var image = scene.snapshot(null);
+        writeSnapshot(scene.snapshot(null), path);
+    }
+
+    /// Saves a JavaFX snapshot at its rendered size.
+    private static void writeSnapshot(WritableImage image, Path path) throws Exception {
         BufferedImage bitmap = new BufferedImage((int) image.getWidth(), (int) image.getHeight(), BufferedImage.TYPE_INT_ARGB);
         for (int y = 0; y < bitmap.getHeight(); y++) {
             for (int x = 0; x < bitmap.getWidth(); x++)
