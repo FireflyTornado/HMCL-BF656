@@ -13,7 +13,6 @@ import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane.MessageType;
 import org.jackhuang.hmcl.util.DigestUtils;
-import org.jackhuang.hmcl.util.SelfDependencyPatcher;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
@@ -26,7 +25,6 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
@@ -49,7 +47,7 @@ public final class BF656InstanceUpdater {
     private static final String CORE_RESOURCE = "/assets/bf656/instance-updater/UpdateAgent_core.jar";
 
     /// The SHA-256 of the bundled core, used both for verification and as its cache directory name.
-    private static final String CORE_HASH = "a82f87220d2c9e75c975e635c8e0b4233affe1ccd6fd5649cf31b3baa3906a86";
+    private static final String CORE_HASH = "dc84442fb670096628b540117f54d30ab94d4eb5bec14204048f0fa3af668f08";
 
     /// The standalone core announces that the view is initialized before starting synchronization.
     private static final String READY = "BF656_UPDATER_READY";
@@ -242,20 +240,18 @@ public final class BF656InstanceUpdater {
         }
 
         Files.createDirectories(gameDirectory);
-        @Unmodifiable List<String> guiArguments = prepareGuiArguments();
         AgentConfig config = AgentConfig.loadStandalone(configuration, gameDirectory);
         BF656UpdaterCoreCache cache = new BF656UpdaterCoreCache(dependencies, configuration, gameDirectory, config);
         @Nullable BF656UpdaterCoreCache.Release published = cache.published(servers, CORE_HASH);
         if (published != null) {
             if (published.hash().equals(CORE_HASH)) {
-                Result result = runBundledCore(dependencies, configuration, gameDirectory, javaExecutable, guiArguments);
+                Result result = runBundledCore(dependencies, configuration, gameDirectory, javaExecutable);
                 if (result == Result.ALLOWED) {
                     cache.markReady(published);
                 }
                 return result;
             }
-            @Nullable Result result = runManagedCore(cache, published, configuration, gameDirectory, javaExecutable,
-                    guiArguments);
+            @Nullable Result result = runManagedCore(cache, published, configuration, gameDirectory, javaExecutable);
             if (result != null) {
                 return result;
             }
@@ -265,29 +261,28 @@ public final class BF656InstanceUpdater {
         if (stable != null && !stable.hash().equals(CORE_HASH)
                 && (published == null || !stable.hash().equals(published.hash()))) {
             @Nullable Result result = runCore(cache.path(stable.hash()), configuration, gameDirectory,
-                    javaExecutable, guiArguments, () -> {});
+                    javaExecutable, () -> {});
             if (result != null) {
                 return result;
             }
         }
-        return runBundledCore(dependencies, configuration, gameDirectory, javaExecutable, guiArguments);
+        return runBundledCore(dependencies, configuration, gameDirectory, javaExecutable);
     }
 
     /// Runs the bundled fallback using the standalone exit-code contract.
     private static Result runBundledCore(Path dependencies, Path configuration, Path gameDirectory,
-                                         Path javaExecutable, List<String> guiArguments)
+                                         Path javaExecutable)
             throws IOException, InterruptedException {
         Path core = prepareCore(dependencies);
-        return Objects.requireNonNull(runCore(core, configuration, gameDirectory, javaExecutable, guiArguments, null));
+        return Objects.requireNonNull(runCore(core, configuration, gameDirectory, javaExecutable, null));
     }
 
     /// A managed core permits fallback only if it exits before announcing readiness or fails to spawn.
     private static @Nullable Result runManagedCore(BF656UpdaterCoreCache cache, BF656UpdaterCoreCache.Release release,
-                                                   Path configuration, Path gameDirectory, Path javaExecutable,
-                                                   List<String> guiArguments)
+                                                   Path configuration, Path gameDirectory, Path javaExecutable)
             throws IOException, InterruptedException {
         @Nullable Result result = runCore(cache.path(release.hash()), configuration, gameDirectory, javaExecutable,
-                guiArguments, () -> cache.markReady(release));
+                () -> cache.markReady(release));
         if (result == null) {
             LOG.warning("BF656 instance updater did not initialize: " + release.hash());
         }
@@ -296,14 +291,10 @@ public final class BF656InstanceUpdater {
 
     /// Waits for one updater process to finish and reads its readiness marker before mapping its exit code.
     private static @Nullable Result runCore(Path core, Path configuration, Path gameDirectory, Path javaExecutable,
-                                            List<String> guiArguments, @Nullable Runnable onReady)
+                                            @Nullable Runnable onReady)
             throws IOException, InterruptedException {
-        List<String> arguments = new ArrayList<>();
-        arguments.add(javaExecutable.toString());
-        arguments.addAll(guiArguments);
-        arguments.addAll(List.of("-jar", core.toString(), "--config", configuration.toString(),
-                "--game-dir", gameDirectory.toString()));
-        ProcessBuilder command = new ProcessBuilder(arguments)
+        ProcessBuilder command = new ProcessBuilder(javaExecutable.toString(), "-jar", core.toString(),
+                "--config", configuration.toString(), "--game-dir", gameDirectory.toString())
                 .directory(gameDirectory.toFile())
                 .redirectErrorStream(true);
         Process process;
@@ -377,17 +368,6 @@ public final class BF656InstanceUpdater {
             return target;
         } finally {
             Files.deleteIfExists(temporary);
-        }
-    }
-
-    /// Supplies the launcher's verified JavaFX for any preset selected by the updater.
-    private static @Unmodifiable List<String> prepareGuiArguments() {
-        try {
-            String javaFx = SelfDependencyPatcher.updaterJavaFxSource();
-            return javaFx.isEmpty() ? List.of() : List.of("-Dbf656.updater.javafx=" + javaFx);
-        } catch (IOException error) {
-            LOG.warning("Could not verify the launcher JavaFX runtime for the updater", error);
-            return List.of();
         }
     }
 
