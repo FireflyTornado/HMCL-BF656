@@ -8,6 +8,7 @@ import org.jackhuang.hmcl.game.HMCLGameInstance;
 import org.jackhuang.hmcl.java.JavaRuntime;
 import org.jackhuang.hmcl.setting.GameSettings;
 import org.jackhuang.hmcl.task.Schedulers;
+import org.jackhuang.hmcl.task.Task;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.FXUtils;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane;
@@ -26,18 +27,16 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Properties;
-import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
+import java.util.concurrent.CancellationException;
+import java.util.function.Consumer;
 
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-/// Runs the optional BF656 resource updater before the normal instance launch pipeline.
+/// Prepares the optional BF656 resource updater as the first stage of a game launch.
 @NotNullByDefault
 public final class BF656InstanceUpdater {
     /// The file shared with the standalone updater's existing configuration format.
@@ -51,9 +50,6 @@ public final class BF656InstanceUpdater {
 
     /// The standalone core announces that the view is initialized before starting synchronization.
     private static final String READY = "BF656_UPDATER_READY";
-
-    /// Game directories with a pending preflight, confined to the JavaFX thread.
-    private static final Set<Path> PENDING = new HashSet<>();
 
     /// The launch decision produced by the standalone updater.
     @NotNullByDefault
@@ -77,30 +73,22 @@ public final class BF656InstanceUpdater {
         return requireConfiguration(configurationOf(gameDirectoryOf(instance)), MessageType.WARNING);
     }
 
-    /// Runs the continuation on the JavaFX thread when the instance has no updater or its preflight allows launch.
-    public static void beforeLaunch(HMCLGameInstance instance, Runnable continuation) {
+    /// Checks the configuration and legacy JVM arguments on JavaFX before handing off the optional update stage.
+    public static void beforeLaunch(HMCLGameInstance instance, Consumer<@Nullable LaunchUpdate> continuation) {
         FXUtils.checkFxUserThread();
         @Nullable GameSettings.Instance settings = instance.getSettings();
-        boolean enabled = settings != null && Boolean.TRUE.equals(settings.useInstanceUpdaterProperty().getValue());
-        if (!enabled && PENDING.isEmpty()) {
-            continuation.run();
+        if (settings == null || !Boolean.TRUE.equals(settings.useInstanceUpdaterProperty().getValue())) {
+            continuation.accept(null);
             return;
         }
 
         Path gameDirectory = gameDirectoryOf(instance);
-        if (PENDING.contains(gameDirectory)) {
+        if (!requireConfiguration(configurationOf(gameDirectory), MessageType.ERROR)) {
             return;
         }
-        if (!enabled) {
-            continuation.run();
-            return;
-        }
-        Path configuration = configurationOf(gameDirectory);
-        if (!requireConfiguration(configuration, MessageType.ERROR)) {
-            return;
-        }
-        PENDING.add(gameDirectory);
-        promptForLegacyAgent(instance, () -> runUpdater(instance, configuration, gameDirectory, continuation));
+
+        LaunchUpdate update = new LaunchUpdate(instance, gameDirectory);
+        promptForLegacyAgent(instance, () -> continuation.accept(update));
     }
 
     /// Warns about duplicate checks without changing inherited settings or blocking a confirmed launch.
@@ -136,35 +124,51 @@ public final class BF656InstanceUpdater {
                 .addAction(i18n("bf656.instance_updater.legacy_agent.continue"), continuation).build());
     }
 
-    /// Runs the core after any launch warning has been acknowledged.
-    private static void runUpdater(HMCLGameInstance instance, Path configuration, Path gameDirectory,
-                                   Runnable continuation) {
-        CompletableFuture.supplyAsync(() -> {
-            try {
-                return synchronize(gameDirectory, Metadata.DEPENDENCIES_DIRECTORY, launcherJava());
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new CompletionException(e);
-            } catch (IOException e) {
-                throw new CompletionException(e);
-            }
-        }, Schedulers.io()).whenCompleteAsync((@Nullable Result result, @Nullable Throwable error) -> {
-            PENDING.remove(gameDirectory);
-            if (error != null) {
-                LOG.warning("Unable to run the BF656 instance updater", error);
-                showError(i18n("bf656.instance_updater.failed"));
-            } else if (result == Result.ALLOWED) {
-                if (!gameDirectory.equals(gameDirectoryOf(instance))) {
-                    showError(i18n("bf656.instance_updater.directory_changed"));
-                } else {
-                    continuation.run();
+    /// The updater stage for a single queued game launch.
+    @NotNullByDefault
+    public static final class LaunchUpdate {
+        /// The instance whose run directory is verified again before game preparation.
+        private final HMCLGameInstance instance;
+        /// The run directory selected during preflight.
+        private final Path gameDirectory;
+
+        /// Captures the instance and its preflight run directory.
+        private LaunchUpdate(HMCLGameInstance instance, Path gameDirectory) {
+            this.instance = instance;
+            this.gameDirectory = gameDirectory;
+        }
+
+        /// Runs the updater on an I/O thread and checks its result on JavaFX.
+        public Task<Void> task() {
+            return Task.supplyAsync(Schedulers.io(), () -> {
+                try {
+                    return synchronize(gameDirectory, Metadata.DEPENDENCIES_DIRECTORY, launcherJava());
+                } catch (IOException | RuntimeException failure) {
+                    throw new LaunchFailure(i18n("bf656.instance_updater.failed"), failure);
                 }
-            } else if (result == Result.UNCONFIGURED) {
-                showError(i18n("bf656.instance_updater.missing_configuration", configuration));
-            } else if (result == Result.FAILED) {
-                showError(i18n("bf656.instance_updater.failed"));
-            }
-        }, Schedulers.javafx());
+            }).thenAcceptAsync(Schedulers.javafx(), result -> {
+                switch (result) {
+                    case ALLOWED -> {
+                        if (!gameDirectory.equals(gameDirectoryOf(instance))) {
+                            throw new LaunchFailure(i18n("bf656.instance_updater.directory_changed"), null);
+                        }
+                    }
+                    case UNCONFIGURED -> throw new LaunchFailure(
+                            i18n("bf656.instance_updater.missing_configuration", configurationOf(gameDirectory)), null);
+                    case CANCELLED -> throw new CancellationException();
+                    case FAILED -> throw new LaunchFailure(i18n("bf656.instance_updater.failed"), null);
+                }
+            });
+        }
+    }
+
+    /// A localized updater error that the launcher displays after closing its progress dialog.
+    @NotNullByDefault
+    public static final class LaunchFailure extends IOException {
+        /// Creates an updater error with the message for the launch dialog.
+        private LaunchFailure(String message, @Nullable Throwable cause) {
+            super(message, cause);
+        }
     }
 
     /// Resolves the updater configuration from the directory where the game runs.
@@ -398,10 +402,5 @@ public final class BF656InstanceUpdater {
             throw new IOException("The launcher Java executable is unavailable");
         }
         return runtime.getBinary();
-    }
-
-    /// Reports a preflight error in the existing launcher dialog style.
-    private static void showError(String message) {
-        Controllers.dialog(message, i18n("bf656.instance_updater.title"), MessageType.ERROR);
     }
 }

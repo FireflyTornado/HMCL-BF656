@@ -6,6 +6,7 @@ import com.jfoenix.controls.JFXButton;
 import javafx.stage.Stage;
 import org.jackhuang.hmcl.Launcher;
 import org.jackhuang.hmcl.bf656.BF656InstanceUpdater;
+import org.jackhuang.hmcl.bf656.BF656InstanceUpdater.LaunchUpdate;
 import org.jackhuang.hmcl.remote.RemoteContentController;
 import org.jackhuang.hmcl.auth.*;
 import org.jackhuang.hmcl.auth.authlibinjector.AuthlibInjectorDownloadException;
@@ -54,6 +55,7 @@ import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import static javafx.application.Platform.runLater;
@@ -68,6 +70,9 @@ import static org.jackhuang.hmcl.util.logging.Logger.TIME_FORMATTER;
 import static org.jackhuang.hmcl.util.platform.SystemInfo.SYSTEM_PLATFORM;
 
 public final class LauncherHelper {
+
+    /// The first launch stage when the instance uses the BF656 updater.
+    private static final String INSTANCE_UPDATE_STAGE = "launch.state.instance_updater";
 
     private static final String LWJGL_3_4_1_TIP = "lwjgl3.4.1-ffm";
 
@@ -133,16 +138,16 @@ public final class LauncherHelper {
             if (scriptFile == null) {
                 BF656InstanceUpdater.beforeLaunch(gameInstance, this::showLaunchProgress);
             } else {
-                showLaunchProgress();
+                showLaunchProgress(null);
             }
         });
     }
 
-    /// Opens the ordinary progress dialog and starts the launch pipeline after the preflight has completed.
-    private void showLaunchProgress() {
+    /// Opens the ordinary progress dialog and submits the launch task including any prepared update stage.
+    private void showLaunchProgress(@Nullable LaunchUpdate update) {
         LOG.info("Launching game instance: " + gameInstance.getId());
         Controllers.dialog(launchingStepsPane);
-        launch0();
+        launch0(update);
     }
 
     public void makeLaunchScript(Path scriptFile) {
@@ -152,7 +157,7 @@ public final class LauncherHelper {
 
     /// Builds and executes the launch pipeline for the captured game instance.
     @SuppressWarnings("NonAtomicOperationOnVolatileField")
-    private void launch0() {
+    private void launch0(@Nullable LaunchUpdate update) {
         // https://github.com/HMCL-dev/HMCL/pull/4121
         PROCESSES.removeIf(it -> it.get() == null);
 
@@ -169,11 +174,31 @@ public final class LauncherHelper {
         List<String> javaAgents = new ArrayList<>(0);
         List<String> javaArguments = new ArrayList<>(0);
 
-        // Resolve already deduplicated libraries; apply loader-specific argument repairs for this launch.
-        context.launchManifest = LaunchManifestNormalizer.repairForLaunch(gameInstance.getResolvedManifest());
+        Supplier<Task<JavaRuntime>> prepareGame = () -> {
+            // Resolve already deduplicated libraries; apply loader-specific argument repairs for this launch.
+            context.launchManifest = LaunchManifestNormalizer.repairForLaunch(gameInstance.getResolvedManifest());
+            return checkGameState(gameInstance, setting, context.launchManifest);
+        };
+        Task<JavaRuntime> javaCheck = update == null ? prepareGame.get() : Task.composeAsync(Schedulers.javafx(), () -> {
+            // The updater owns safe cancellation while its process can change files.
+            launchingStepsPane.setCancel(null);
+            return update.task();
+        }).withStage(INSTANCE_UPDATE_STAGE).thenComposeAsync(Schedulers.javafx(), () -> {
+            launchingStepsPane.setCancel(TaskCancellationAction.NORMAL);
+            return prepareGame.get();
+        });
 
-        TaskExecutor executor = checkGameState(gameInstance, setting, context.launchManifest)
-                .thenComposeAsync(java -> {
+        List<Task.StagesHint> stages = new ArrayList<>(List.of(
+                new Task.StagesHint("launch.state.java"),
+                new Task.StagesHint("launch.state.dependencies", List.of("hmcl.install.assets", "hmcl.install.libraries", "hmcl.modpack.download")),
+                new Task.StagesHint("launch.state.logging_in"),
+                new Task.StagesHint("launch.state.memory_cleanup"),
+                new Task.StagesHint("launch.state.waiting_launching")));
+        if (update != null) {
+            stages.addFirst(new Task.StagesHint(INSTANCE_UPDATE_STAGE));
+        }
+        TaskExecutor executor = javaCheck
+                .thenComposeAsync(java -> Task.composeAsync(() -> {
                     context.javaRuntime = Objects.requireNonNull(java);
                     context.javaExecutable = java.getBinary();
                     if (java.getPlatform().os() == OperatingSystem.WINDOWS
@@ -232,7 +257,7 @@ public final class LauncherHelper {
                                 }
                             })
                     );
-                }).withStage("launch.state.dependencies")
+                }).withStage("launch.state.dependencies"))
                 .thenComposeAsync(() -> new GameVerificationFixTask(gameInstance, gameInstance.getVersion(), context.launchManifest))
                 .thenComposeAsync(() -> {
                     if (setting.getInheritable(GameSettings::allowAutoAgentProperty)
@@ -353,12 +378,7 @@ public final class LauncherHelper {
                         i18n("message.doing"),
                         () -> launchingLatch.getCount() == 0, 6.95
                 ).withStage("launch.state.waiting_launching"))
-                .withStagesHints(
-                        new Task.StagesHint("launch.state.java"),
-                        new Task.StagesHint("launch.state.dependencies", List.of("hmcl.install.assets", "hmcl.install.libraries", "hmcl.modpack.download")),
-                        new Task.StagesHint("launch.state.logging_in"),
-                        new Task.StagesHint("launch.state.memory_cleanup"),
-                        new Task.StagesHint("launch.state.waiting_launching"))
+                .withStagesHints(stages)
                 .executor();
         launchingStepsPane.setExecutor(executor, false);
         executor.addTaskListener(new TaskListener() {
@@ -371,8 +391,10 @@ public final class LauncherHelper {
                     if (!Controllers.isStopped()) {
                         launchingStepsPane.fireEvent(new DialogCloseEvent());
                         if (!success) {
-                            Exception ex = executor.getException();
-                            if (ex != null && !(ex instanceof CancellationException)) {
+                            @Nullable Exception ex = executor.getException();
+                            if (ex instanceof BF656InstanceUpdater.LaunchFailure failure) {
+                                Controllers.dialog(failure.getMessage(), i18n("bf656.instance_updater.title"), MessageType.ERROR);
+                            } else if (ex != null && !(ex instanceof CancellationException)) {
                                 if (ex instanceof GcStrategyException failure) {
                                     Controllers.dialog(GcStrategyErrorDialog.create(failure,
                                             scriptFile == null ? i18n("launch.failed") : i18n("instance.launch_script.failed"),
