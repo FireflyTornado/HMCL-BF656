@@ -3,6 +3,7 @@
 package org.jackhuang.hmcl.bf656;
 
 import org.jackhuang.hmcl.util.DigestUtils;
+import org.jackhuang.hmcl.util.StringUtils;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -30,13 +31,27 @@ public final class BF656InstanceUpdaterTest {
         assertEquals(expected, BF656InstanceUpdater.resultForExitCode(code));
     }
 
-    /// The protection for duplicate updater runs ignores other JVM agents.
+    /// Detection of duplicate updater runs ignores other JVM agents.
     @Test
     void recognizesOnlyTheLegacyUpdaterAgent() {
         assertTrue(BF656InstanceUpdater.usesLegacyAgent("-Xmx2G \"-javaagent:C:\\Game Folder\\UpdateAgent.jar=debug=true\""));
         assertTrue(BF656InstanceUpdater.usesLegacyAgent("-javaagent:./UpdateAgent.jar"));
         assertFalse(BF656InstanceUpdater.usesLegacyAgent("-javaagent:authlib-injector-1.2.8.jar -Dfile=UpdateAgent.jar"));
         assertFalse(BF656InstanceUpdater.usesLegacyAgent("-javaagent:UpdateAgent_core.jar"));
+    }
+
+    /// Removing old options preserves other arguments, their quoting and their ordering.
+    @Test
+    void removesOnlyLegacyAgentArguments() {
+        String options = "-Xmx2G \"-javaagent:C:\\Game Folder\\UpdateAgent.jar=debug=true\" "
+                + "-Dtitle='literal \"quoted\" value' -javaagent:authlib-injector.jar "
+                + "-javaagent:UpdateAgent.jar=debug=false -Dfile=UpdateAgent.jar";
+        String expected = "-Xmx2G  -Dtitle='literal \"quoted\" value' -javaagent:authlib-injector.jar  "
+                + "-Dfile=UpdateAgent.jar";
+        String filtered = BF656InstanceUpdater.removeLegacyAgent(options);
+        assertEquals(expected, filtered);
+        assertEquals(StringUtils.tokenize(expected), StringUtils.tokenize(filtered));
+        assertFalse(BF656InstanceUpdater.usesLegacyAgent(filtered));
     }
 
     /// Missing and empty configuration stop before extracting or launching the core.
@@ -53,6 +68,19 @@ public final class BF656InstanceUpdaterTest {
                 BF656InstanceUpdater.synchronize(configuration, game, dependencies, java));
         assertFalse(Files.exists(game));
         assertFalse(Files.exists(dependencies));
+    }
+
+    /// The enable and launch checks both require a readable properties file with a server.
+    @Test
+    void validatesTheConfigurationWithoutContactingTheServer(@TempDir Path directory) throws IOException {
+        Path configuration = directory.resolve("mc-update.properties");
+        assertFalse(BF656InstanceUpdater.hasServerConfiguration(configuration));
+        Files.writeString(configuration, "server=, ,\n");
+        assertFalse(BF656InstanceUpdater.hasServerConfiguration(configuration));
+        Files.writeString(configuration, "server=127.0.0.1\nbroken=\\u!000\n");
+        assertFalse(BF656InstanceUpdater.hasServerConfiguration(configuration));
+        Files.writeString(configuration, "server=,https://updates.invalid\n");
+        assertTrue(BF656InstanceUpdater.hasServerConfiguration(configuration));
     }
 
     /// The packaged core is executable, carries its license and repairs corrupt cache entries.

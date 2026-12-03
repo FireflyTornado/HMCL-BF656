@@ -9,6 +9,7 @@ import org.jackhuang.hmcl.setting.GameSettings;
 import org.jackhuang.hmcl.task.Schedulers;
 import org.jackhuang.hmcl.ui.Controllers;
 import org.jackhuang.hmcl.ui.FXUtils;
+import org.jackhuang.hmcl.ui.construct.MessageDialogPane;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane.MessageType;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.StringUtils;
@@ -63,6 +64,11 @@ public final class BF656InstanceUpdater {
     private BF656InstanceUpdater() {
     }
 
+    /// Checks a user's request to enable the updater before the instance preference changes.
+    public static boolean canEnable(HMCLGameInstance instance) {
+        return requireConfiguration(configurationOf(instance), MessageType.WARNING);
+    }
+
     /// Runs the continuation on the JavaFX thread when the instance has no updater or its preflight allows launch.
     public static void beforeLaunch(HMCLGameInstance instance, Runnable continuation) {
         FXUtils.checkFxUserThread();
@@ -73,7 +79,7 @@ public final class BF656InstanceUpdater {
             return;
         }
 
-        Path configuration = instance.getInstanceRoot().toAbsolutePath().normalize().resolve(CONFIGURATION_FILE);
+        Path configuration = configurationOf(instance);
         Path gameDirectory = gameDirectoryOf(instance);
         if (PENDING.containsKey(configuration) || PENDING.containsValue(gameDirectory)) {
             return;
@@ -82,11 +88,49 @@ public final class BF656InstanceUpdater {
             continuation.run();
             return;
         }
-        if (usesLegacyAgent(instance.getEffectiveSettings().getInheritable(GameSettings::jvmOptionsProperty))) {
-            showError(i18n("bf656.instance_updater.legacy_agent"));
+        if (!requireConfiguration(configuration, MessageType.ERROR)) {
             return;
         }
         PENDING.put(configuration, gameDirectory);
+        promptForLegacyAgent(instance, () -> runUpdater(instance, configuration, gameDirectory, continuation));
+    }
+
+    /// Warns about duplicate checks without changing inherited settings or blocking a confirmed launch.
+    private static void promptForLegacyAgent(HMCLGameInstance instance, Runnable continuation) {
+        if (!usesLegacyAgent(instance.getEffectiveSettings().getInheritable(GameSettings::jvmOptionsProperty))) {
+            continuation.run();
+            return;
+        }
+
+        @Nullable GameSettings.Instance settings = instance.getSettings();
+        if (settings == null || !settings.getOverrideProperties().contains(GameSettings.PROPERTY_JVM_OPTIONS)) {
+            showLegacyAgentNotice("bf656.instance_updater.legacy_agent.inherited", continuation);
+        } else if (instance.isSettingsReadOnly()) {
+            showLegacyAgentNotice("bf656.instance_updater.legacy_agent.read_only", continuation);
+        } else {
+            Controllers.dialog(new MessageDialogPane.Builder(i18n("bf656.instance_updater.legacy_agent"),
+                    i18n("bf656.instance_updater.title"), MessageType.WARNING)
+                    .addCancel(i18n("bf656.instance_updater.legacy_agent.keep"), continuation)
+                    .addAction(i18n("bf656.instance_updater.legacy_agent.remove"), () -> {
+                        @Nullable String options = settings.jvmOptionsProperty().getValue();
+                        if (options != null) {
+                            settings.jvmOptionsProperty().setValue(removeLegacyAgent(options));
+                        }
+                        continuation.run();
+                    }).build());
+        }
+    }
+
+    /// Offers only continuation where local parameter removal cannot be saved.
+    private static void showLegacyAgentNotice(String message, Runnable continuation) {
+        Controllers.dialog(new MessageDialogPane.Builder(i18n(message),
+                i18n("bf656.instance_updater.title"), MessageType.WARNING)
+                .addAction(i18n("bf656.instance_updater.legacy_agent.continue"), continuation).build());
+    }
+
+    /// Runs the core after any launch warning has been acknowledged.
+    private static void runUpdater(HMCLGameInstance instance, Path configuration, Path gameDirectory,
+                                   Runnable continuation) {
         CompletableFuture.supplyAsync(() -> {
             try {
                 return synchronize(configuration, gameDirectory, Metadata.DEPENDENCIES_DIRECTORY, launcherJava());
@@ -104,8 +148,6 @@ public final class BF656InstanceUpdater {
             } else if (result == Result.ALLOWED) {
                 if (!gameDirectory.equals(gameDirectoryOf(instance))) {
                     showError(i18n("bf656.instance_updater.directory_changed"));
-                } else if (usesLegacyAgent(instance.getEffectiveSettings().getInheritable(GameSettings::jvmOptionsProperty))) {
-                    showError(i18n("bf656.instance_updater.legacy_agent"));
                 } else {
                     continuation.run();
                 }
@@ -117,6 +159,11 @@ public final class BF656InstanceUpdater {
         }, Schedulers.javafx());
     }
 
+    /// Resolves the updater configuration from the instance root rather than the game directory.
+    private static Path configurationOf(HMCLGameInstance instance) {
+        return instance.getInstanceRoot().toAbsolutePath().normalize().resolve(CONFIGURATION_FILE);
+    }
+
     /// Resolves the instance's current run directory the same way before and after synchronization.
     private static Path gameDirectoryOf(HMCLGameInstance instance) {
         return instance.getRunDirectory().toAbsolutePath().normalize();
@@ -124,15 +171,50 @@ public final class BF656InstanceUpdater {
 
     /// Recognizes the legacy UpdateAgent.jar argument without treating other Java agents as duplicates.
     static boolean usesLegacyAgent(String jvmOptions) {
+        return StringUtils.tokenize(jvmOptions).stream().anyMatch(BF656InstanceUpdater::isLegacyAgentArgument);
+    }
+
+    /// Removes only legacy agent arguments from the instance JVM options.
+    static String removeLegacyAgent(String jvmOptions) {
+        return StringUtils.removeTokens(jvmOptions, BF656InstanceUpdater::isLegacyAgentArgument);
+    }
+
+    /// Matches the token's JAR name independently of its path and agent options.
+    private static boolean isLegacyAgentArgument(String option) {
         String prefix = "-javaagent:";
-        for (String option : StringUtils.tokenize(jvmOptions)) {
-            if (!option.startsWith(prefix)) {
-                continue;
-            }
-            int options = option.indexOf('=', prefix.length());
-            String path = option.substring(prefix.length(), options < 0 ? option.length() : options);
-            int separator = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
-            if (path.substring(separator + 1).equalsIgnoreCase("UpdateAgent.jar")) {
+        if (!option.startsWith(prefix)) {
+            return false;
+        }
+        int options = option.indexOf('=', prefix.length());
+        String path = option.substring(prefix.length(), options < 0 ? option.length() : options);
+        int separator = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+        return path.substring(separator + 1).equalsIgnoreCase("UpdateAgent.jar");
+    }
+
+    /// Shows the configuration location when the user's enable or launch request must stop.
+    private static boolean requireConfiguration(Path configuration, MessageType messageType) {
+        if (hasServerConfiguration(configuration)) {
+            return true;
+        }
+        Controllers.dialog(i18n("bf656.instance_updater.missing_configuration", configuration),
+                i18n("bf656.instance_updater.title"), messageType);
+        return false;
+    }
+
+    /// Checks that the properties file is readable and contains at least one server.
+    static boolean hasServerConfiguration(Path configuration) {
+        if (!Files.isRegularFile(configuration)) {
+            return false;
+        }
+        Properties properties = new Properties();
+        try (InputStream input = Files.newInputStream(configuration)) {
+            properties.load(input);
+        } catch (IOException | IllegalArgumentException e) {
+            LOG.warning("Unable to read the BF656 instance updater configuration", e);
+            return false;
+        }
+        for (String server : properties.getProperty("server", "").split(",")) {
+            if (!server.isBlank()) {
                 return true;
             }
         }
@@ -142,14 +224,7 @@ public final class BF656InstanceUpdater {
     /// Starts the verified core with separate configuration and game paths, and waits for its result.
     static Result synchronize(Path configuration, Path gameDirectory, Path dependencies, Path javaExecutable)
             throws IOException, InterruptedException {
-        if (!Files.isRegularFile(configuration)) {
-            return Result.UNCONFIGURED;
-        }
-        Properties properties = new Properties();
-        try (InputStream input = Files.newInputStream(configuration)) {
-            properties.load(input);
-        }
-        if (properties.getProperty("server", "").isBlank()) {
+        if (!hasServerConfiguration(configuration)) {
             return Result.UNCONFIGURED;
         }
 

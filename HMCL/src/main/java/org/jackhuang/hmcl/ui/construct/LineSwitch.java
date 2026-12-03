@@ -7,6 +7,9 @@ import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
 import org.jetbrains.annotations.NotNullByDefault;
 
+import java.util.Objects;
+import java.util.function.BooleanSupplier;
+
 /// A switch row for a boolean setting.
 @NotNullByDefault
 public final class LineSwitch extends LineButtonBase {
@@ -16,11 +19,28 @@ public final class LineSwitch extends LineButtonBase {
     /// The switch that edits the selected state.
     private final JFXSwitch switchControl;
 
+    /// Approves a user's request to turn on the row.
+    private final BooleanSupplier canSelect;
+
     /// Creates an unselected switch row.
     public LineSwitch() {
+        this(() -> true);
+    }
+
+    /// Creates a row that checks user activation before changing selection in either control.
+    public LineSwitch(BooleanSupplier canSelect) {
+        this.canSelect = Objects.requireNonNull(canSelect);
         this.getStyleClass().add(DEFAULT_STYLE_CLASS);
 
-        this.switchControl = new JFXSwitch();
+        this.switchControl = new JFXSwitch() {
+            /// Applies the same guard to pointer, keyboard and accessibility activation of the switch.
+            @Override
+            public void fire() {
+                if (!isDisabled() && !selectedProperty().isBound() && canToggle()) {
+                    super.fire();
+                }
+            }
+        };
         switchControl.selectedProperty().bindBidirectional(selectedProperty());
         switchControl.accessibleTextProperty().bind(titleProperty());
         setTrailing(switchControl);
@@ -47,9 +67,14 @@ public final class LineSwitch extends LineButtonBase {
     /// Toggles the selected setting and fires a single row action unless the row is disabled.
     @Override
     public void fire() {
-        if (isDisabled())
+        if (isDisabled() || !canToggle())
             return;
         setSelected(!isSelected());
         super.fire();
+    }
+
+    /// Allows deselection without validation and asks for approval before selection.
+    private boolean canToggle() {
+        return isSelected() || canSelect.getAsBoolean();
     }
 }

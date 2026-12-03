@@ -27,6 +27,7 @@ import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.*;
 import javafx.stage.FileChooser;
 import javafx.stage.Screen;
+import org.jackhuang.hmcl.bf656.BF656InstanceUpdater;
 import org.jackhuang.hmcl.game.*;
 import org.jackhuang.hmcl.java.JavaManager;
 import org.jackhuang.hmcl.java.BundledJava;
@@ -644,7 +645,10 @@ public final class GameSettingsPage<S extends GameSettings> extends StackPane
             quickSublist.setHasSubtitle(true);
 
             if (!isPresetSetting) {
-                var instanceUpdaterPane = new LineSwitch();
+                var instanceUpdaterPane = new LineSwitch(() -> {
+                    @Nullable HMCLGameInstance instance = gameInstance.get();
+                    return instance != null && BF656InstanceUpdater.canEnable(instance);
+                });
                 instanceUpdaterPane.setTitle(i18n("bf656.instance_updater.enabled"));
                 instanceUpdaterPane.setSubtitle(i18n("bf656.instance_updater.enabled.subtitle"));
                 bindSettingBidirectional(instanceUpdaterPane.selectedProperty(),
