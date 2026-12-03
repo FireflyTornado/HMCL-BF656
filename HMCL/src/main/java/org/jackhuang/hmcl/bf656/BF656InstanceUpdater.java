@@ -49,13 +49,7 @@ public final class BF656InstanceUpdater {
     private static final String CORE_RESOURCE = "/assets/bf656/instance-updater/UpdateAgent_core.jar";
 
     /// The SHA-256 of the bundled core, used both for verification and as its cache directory name.
-    private static final String CORE_HASH = "1f80917e3c3d3c34187a6cb26d4b50ba629058a77d27d3cc89cb002c69b99bb7";
-
-    /// The fallback preset uses the launcher's JavaFX modules and includes only GUI code and resources.
-    private static final String PRESET_FILENAME = "fireflytornado-javafx-preset-1.2.4-shared-runtime.jar";
-
-    /// The SHA-256 of the bundled lightweight preset, used for verification and extraction.
-    private static final String PRESET_HASH = "5f38764ab6252b53bf7a51209890bb754a25ed609a9cb04bdbf02beaff06fb5a";
+    private static final String CORE_HASH = "c97fddb0bbeb8f6857e19717362bab0c15883b54f7de613ee03d0b50bc2e4357";
 
     /// The standalone core announces that the view is initialized before starting synchronization.
     private static final String READY = "BF656_UPDATER_READY";
@@ -247,7 +241,7 @@ public final class BF656InstanceUpdater {
         }
 
         Files.createDirectories(gameDirectory);
-        @Unmodifiable List<String> guiArguments = prepareGuiArguments(dependencies);
+        @Unmodifiable List<String> guiArguments = prepareGuiArguments();
         AgentConfig config = AgentConfig.loadStandalone(configuration, gameDirectory);
         BF656UpdaterCoreCache cache = new BF656UpdaterCoreCache(dependencies, configuration, gameDirectory, config);
         @Nullable BF656UpdaterCoreCache.Release published = cache.published(servers, CORE_HASH);
@@ -363,63 +357,46 @@ public final class BF656InstanceUpdater {
 
     /// Reuses the pinned core or privately extracts and verifies a replacement before making it available.
     static Path prepareCore(Path dependencies) throws IOException {
-        Path core = BF656UpdaterCoreCache.corePath(dependencies, CORE_HASH);
-        return prepareBundledJar(core, CORE_RESOURCE, CORE_HASH);
-    }
-
-    /// Supplies a verified launcher runtime and the fallback preset independently of the game's Java.
-    private static @Unmodifiable List<String> prepareGuiArguments(Path dependencies) {
-        try {
-            String javaFx = SelfDependencyPatcher.updaterJavaFxSource();
-            if (javaFx.isEmpty()) {
-                return List.of();
-            }
-            String runtimeArgument = "-Dbf656.updater.javafx=" + javaFx;
-            Path preset = dependencies.toAbsolutePath().resolve("universal/instance-updater/presets")
-                    .resolve(PRESET_HASH).resolve(PRESET_FILENAME);
-            try {
-                prepareBundledJar(preset, "/assets/bf656/instance-updater/" + PRESET_FILENAME, PRESET_HASH);
-                return List.of(runtimeArgument, "-Dbf656.updater.preset=" + preset);
-            } catch (IOException error) {
-                LOG.warning("Could not extract the bundled BF656 JavaFX preset", error);
-                return List.of(runtimeArgument);
-            }
-        } catch (IOException error) {
-            LOG.warning("Could not verify the launcher JavaFX runtime for the updater", error);
-            return List.of();
-        }
-    }
-
-    /// Extracts one hash-pinned resource and atomically publishes it in the shared dependency directory.
-    private static Path prepareBundledJar(Path target, String resourceName, String sha256) throws IOException {
+        Path target = BF656UpdaterCoreCache.corePath(dependencies, CORE_HASH);
         Path cache = target.getParent();
-        if (matchesBundledJar(target, sha256)) {
+        if (matchesCore(target)) {
             return target;
         }
         Files.createDirectories(cache);
         Path temporary = Files.createTempFile(cache, "updater-", ".jar");
-        try (@Nullable InputStream resource = BF656InstanceUpdater.class.getResourceAsStream(resourceName)) {
+        try (@Nullable InputStream resource = BF656InstanceUpdater.class.getResourceAsStream(CORE_RESOURCE)) {
             if (resource == null) {
-                throw new IOException("Missing bundled BF656 updater resource: " + resourceName);
+                throw new IOException("Missing bundled BF656 updater core");
             }
             Files.copy(resource, temporary, StandardCopyOption.REPLACE_EXISTING);
-            if (!matchesBundledJar(temporary, sha256)) {
-                throw new IOException("SHA-256 mismatch for bundled BF656 updater resource: " + resourceName);
+            if (!matchesCore(temporary)) {
+                throw new IOException("SHA-256 mismatch for bundled BF656 updater core");
             }
-            replaceBundledJar(temporary, target, sha256);
+            replaceCore(temporary, target);
             return target;
         } finally {
             Files.deleteIfExists(temporary);
         }
     }
 
-    /// Verifies the shipped JAR before passing it to a child process.
-    private static boolean matchesBundledJar(Path path, String sha256) throws IOException {
-        return Files.isRegularFile(path) && sha256.equals(DigestUtils.digestToString("SHA-256", path));
+    /// Supplies the launcher's verified JavaFX for any preset selected by the updater.
+    private static @Unmodifiable List<String> prepareGuiArguments() {
+        try {
+            String javaFx = SelfDependencyPatcher.updaterJavaFxSource();
+            return javaFx.isEmpty() ? List.of() : List.of("-Dbf656.updater.javafx=" + javaFx);
+        } catch (IOException error) {
+            LOG.warning("Could not verify the launcher JavaFX runtime for the updater", error);
+            return List.of();
+        }
+    }
+
+    /// Verifies the shipped core before passing it to a child process.
+    private static boolean matchesCore(Path path) throws IOException {
+        return Files.isRegularFile(path) && CORE_HASH.equals(DigestUtils.digestToString("SHA-256", path));
     }
 
     /// Installs the verified file; another launcher may have installed the same core in the meantime.
-    private static void replaceBundledJar(Path source, Path target, String sha256) throws IOException {
+    private static void replaceCore(Path source, Path target) throws IOException {
         try {
             try {
                 Files.move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
@@ -427,7 +404,7 @@ public final class BF656InstanceUpdater {
                 Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
             }
         } catch (IOException e) {
-            if (!matchesBundledJar(target, sha256)) {
+            if (!matchesCore(target)) {
                 throw e;
             }
         }
