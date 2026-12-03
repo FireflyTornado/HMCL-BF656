@@ -49,7 +49,7 @@ public final class BF656InstanceUpdater {
     private static final String CORE_RESOURCE = "/assets/bf656/instance-updater/UpdateAgent_core.jar";
 
     /// The SHA-256 of the bundled core, used both for verification and as its cache directory name.
-    private static final String CORE_HASH = "d20261965516283883dcc35a3f2da321e6ae9f18a34bb44ea471b1a74b011323";
+    private static final String CORE_HASH = "a82f87220d2c9e75c975e635c8e0b4233affe1ccd6fd5649cf31b3baa3906a86";
 
     /// The standalone core announces that the view is initialized before starting synchronization.
     private static final String READY = "BF656_UPDATER_READY";
