@@ -28,11 +28,11 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 
@@ -49,13 +49,13 @@ public final class BF656InstanceUpdater {
     private static final String CORE_RESOURCE = "/assets/bf656/instance-updater/UpdateAgent_core.jar";
 
     /// The SHA-256 of the bundled core, used both for verification and as its cache directory name.
-    private static final String CORE_HASH = "37a382cf59e18118a9fc2ba25d3e025c31babf2ca3fbc2394084047f97dff8be";
+    private static final String CORE_HASH = "d20261965516283883dcc35a3f2da321e6ae9f18a34bb44ea471b1a74b011323";
 
     /// The standalone core announces that the view is initialized before starting synchronization.
     private static final String READY = "BF656_UPDATER_READY";
 
-    /// Pending preflights by instance configuration and game directory, confined to the JavaFX thread.
-    private static final Map<Path, Path> PENDING = new HashMap<>();
+    /// Game directories with a pending preflight, confined to the JavaFX thread.
+    private static final Set<Path> PENDING = new HashSet<>();
 
     /// The launch decision produced by the standalone updater.
     @NotNullByDefault
@@ -76,7 +76,7 @@ public final class BF656InstanceUpdater {
 
     /// Checks a user's request to enable the updater before the instance preference changes.
     public static boolean canEnable(HMCLGameInstance instance) {
-        return requireConfiguration(configurationOf(instance), MessageType.WARNING);
+        return requireConfiguration(configurationOf(gameDirectoryOf(instance)), MessageType.WARNING);
     }
 
     /// Runs the continuation on the JavaFX thread when the instance has no updater or its preflight allows launch.
@@ -89,19 +89,19 @@ public final class BF656InstanceUpdater {
             return;
         }
 
-        Path configuration = configurationOf(instance);
         Path gameDirectory = gameDirectoryOf(instance);
-        if (PENDING.containsKey(configuration) || PENDING.containsValue(gameDirectory)) {
+        if (PENDING.contains(gameDirectory)) {
             return;
         }
         if (!enabled) {
             continuation.run();
             return;
         }
+        Path configuration = configurationOf(gameDirectory);
         if (!requireConfiguration(configuration, MessageType.ERROR)) {
             return;
         }
-        PENDING.put(configuration, gameDirectory);
+        PENDING.add(gameDirectory);
         promptForLegacyAgent(instance, () -> runUpdater(instance, configuration, gameDirectory, continuation));
     }
 
@@ -143,7 +143,7 @@ public final class BF656InstanceUpdater {
                                    Runnable continuation) {
         CompletableFuture.supplyAsync(() -> {
             try {
-                return synchronize(configuration, gameDirectory, Metadata.DEPENDENCIES_DIRECTORY, launcherJava());
+                return synchronize(gameDirectory, Metadata.DEPENDENCIES_DIRECTORY, launcherJava());
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new CompletionException(e);
@@ -151,7 +151,7 @@ public final class BF656InstanceUpdater {
                 throw new CompletionException(e);
             }
         }, Schedulers.io()).whenCompleteAsync((@Nullable Result result, @Nullable Throwable error) -> {
-            PENDING.remove(configuration);
+            PENDING.remove(gameDirectory);
             if (error != null) {
                 LOG.warning("Unable to run the BF656 instance updater", error);
                 showError(i18n("bf656.instance_updater.failed"));
@@ -169,9 +169,9 @@ public final class BF656InstanceUpdater {
         }, Schedulers.javafx());
     }
 
-    /// Resolves the updater configuration from the instance root rather than the game directory.
-    private static Path configurationOf(HMCLGameInstance instance) {
-        return instance.getInstanceRoot().toAbsolutePath().normalize().resolve(CONFIGURATION_FILE);
+    /// Resolves the updater configuration from the directory where the game runs.
+    private static Path configurationOf(Path gameDirectory) {
+        return gameDirectory.resolve(CONFIGURATION_FILE);
     }
 
     /// Resolves the instance's current run directory the same way before and after synchronization.
@@ -233,8 +233,9 @@ public final class BF656InstanceUpdater {
     }
 
     /// Tries the published core, the last ready cached core, then the bundled core as needed.
-    static Result synchronize(Path configuration, Path gameDirectory, Path dependencies, Path javaExecutable)
+    static Result synchronize(Path gameDirectory, Path dependencies, Path javaExecutable)
             throws IOException, InterruptedException {
+        Path configuration = configurationOf(gameDirectory);
         @Unmodifiable List<String> servers = configuredServers(configuration);
         if (servers.isEmpty()) {
             return Result.UNCONFIGURED;

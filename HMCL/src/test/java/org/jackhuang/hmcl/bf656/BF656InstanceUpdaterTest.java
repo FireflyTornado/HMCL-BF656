@@ -54,19 +54,20 @@ public final class BF656InstanceUpdaterTest {
         assertFalse(BF656InstanceUpdater.usesLegacyAgent(filtered));
     }
 
-    /// Missing and empty configuration stop before extracting or launching the core.
+    /// Only a configuration in the run directory can authorize starting the updater.
     @Test
-    void stopsBeforeCreatingFilesWhenUnconfigured(@TempDir Path directory) throws IOException, InterruptedException {
-        Path configuration = directory.resolve("mc-update.properties");
+    void requiresConfigurationInGameRunDirectory(@TempDir Path directory) throws IOException, InterruptedException {
+        Files.writeString(directory.resolve("mc-update.properties"), "server=https://updates.invalid\n");
         Path game = directory.resolve("game");
         Path dependencies = directory.resolve("dependencies");
         Path java = directory.resolve("no-java");
         assertEquals(BF656InstanceUpdater.Result.UNCONFIGURED,
-                BF656InstanceUpdater.synchronize(configuration, game, dependencies, java));
-        Files.writeString(configuration, "server= \n");
-        assertEquals(BF656InstanceUpdater.Result.UNCONFIGURED,
-                BF656InstanceUpdater.synchronize(configuration, game, dependencies, java));
+                BF656InstanceUpdater.synchronize(game, dependencies, java));
         assertFalse(Files.exists(game));
+        Files.createDirectory(game);
+        Files.writeString(game.resolve("mc-update.properties"), "server= \n");
+        assertEquals(BF656InstanceUpdater.Result.UNCONFIGURED,
+                BF656InstanceUpdater.synchronize(game, dependencies, java));
         assertFalse(Files.exists(dependencies));
     }
 

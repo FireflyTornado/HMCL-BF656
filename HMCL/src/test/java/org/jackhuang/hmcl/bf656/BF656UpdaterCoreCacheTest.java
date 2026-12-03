@@ -51,8 +51,8 @@ class BF656UpdaterCoreCacheTest {
         byte[] failsAfterReady = core(directory, "sync-failed", true, 1, true);
         byte[] legacy = core(directory, "legacy", false, 0, false);
         Path dependencies = directory.resolve("dependencies");
-        Path config = directory.resolve("mc-update.properties");
-        Path game = directory.resolve("game");
+        Path game = Files.createDirectory(directory.resolve("game"));
+        Path config = game.resolve("mc-update.properties");
         AtomicReference<byte[]> envelope = new AtomicReference<>(signed(publisher, stable, true));
         AtomicReference<byte[]> jar = new AtomicReference<>(stable);
         AtomicInteger agentRequests = new AtomicInteger();
@@ -72,19 +72,19 @@ class BF656UpdaterCoreCacheTest {
         Files.writeString(config, serverConfig + "manifest-public-key=" + pin + "\nmanifest-key-id=" + keyId + "\n");
         server.start();
         try {
-            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(config, game, dependencies));
+            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies));
             Path trust = game.resolve(".mc-update/manifest-key-trust.properties");
             assertTrue(Files.readString(trust).contains("key-id=" + keyId));
             Files.writeString(config, serverConfig);
-            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(config, game, dependencies));
+            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies));
             assertEquals(1, agentRequests.get());
 
             envelope.set(signed(otherPublisher, failsToStart, true));
-            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(config, game, dependencies));
+            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies));
             envelope.set(signed(publisher, failsToStart, false));
-            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(config, game, dependencies));
+            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies));
             envelope.set(signed(publisher, failsToStart, true, "0".repeat(64)));
-            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(config, game, dependencies));
+            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies));
             assertEquals(1, agentRequests.get());
             assertEquals(0, keyRequests.get());
 
@@ -92,26 +92,26 @@ class BF656UpdaterCoreCacheTest {
             byte[] corrupt = failsToStart.clone();
             corrupt[0] ^= 1;
             jar.set(corrupt);
-            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(config, game, dependencies));
+            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies));
             assertEquals(2, agentRequests.get());
             jar.set(failsToStart);
-            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(config, game, dependencies));
-            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(config, game, dependencies));
+            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies));
+            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies));
             assertEquals(3, agentRequests.get());
 
             envelope.set(signed(publisher, legacy, true));
             jar.set(legacy);
-            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(config, game, dependencies));
+            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies));
             assertEquals(4, agentRequests.get());
 
             envelope.set(signed(publisher, failsAfterReady, true));
             jar.set(failsAfterReady);
-            assertEquals(BF656InstanceUpdater.Result.FAILED, synchronize(config, game, dependencies));
+            assertEquals(BF656InstanceUpdater.Result.FAILED, synchronize(game, dependencies));
             assertEquals(5, agentRequests.get());
         } finally {
             server.stop(0);
         }
-        assertEquals(BF656InstanceUpdater.Result.FAILED, synchronize(config, game, dependencies));
+        assertEquals(BF656InstanceUpdater.Result.FAILED, synchronize(game, dependencies));
         assertEquals("stable\n".repeat(6) + "startup-failed\nstable\nstartup-failed\nstable\n"
                         + "stable\nsync-failed\nsync-failed\n",
                 Files.readString(game.resolve("starts.txt")));
@@ -129,13 +129,13 @@ class BF656UpdaterCoreCacheTest {
     }
 
     /// Runs the test core with the Java runtime that is executing this test.
-    private static BF656InstanceUpdater.Result synchronize(Path config, Path game, Path dependencies)
+    private static BF656InstanceUpdater.Result synchronize(Path game, Path dependencies)
             throws IOException, InterruptedException {
         Path java = Path.of(System.getProperty("java.home"), "bin", "java");
         if (!Files.isRegularFile(java)) {
             java = java.resolveSibling("java.exe");
         }
-        return BF656InstanceUpdater.synchronize(config, game, dependencies, java);
+        return BF656InstanceUpdater.synchronize(game, dependencies, java);
     }
 
     /// Wraps the current fixture in the same envelope format as the publishing server.
