@@ -34,12 +34,15 @@ import org.jackhuang.hmcl.util.io.IOUtils;
 import org.jackhuang.hmcl.java.JavaRuntime;
 import org.jackhuang.hmcl.util.io.JarUtils;
 import org.jackhuang.hmcl.util.platform.SystemInfo;
+import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import javax.swing.*;
 import java.awt.*;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.*;
+import java.lang.module.ModuleFinder;
 import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -58,6 +61,13 @@ import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
 
 // From: https://github.com/Col-E/Recaf/blob/7378b397cee664ae81b7963b0355ef8ff013c3a7/src/main/java/me/coley/recaf/util/self/SelfDependencyPatcher.java
 public final class SelfDependencyPatcher {
+    /// Modules required by the updater's JavaFX preset.
+    private static final @Unmodifiable Set<String> UPDATER_JAVAFX_MODULES =
+            Set.of("javafx.base", "javafx.graphics", "javafx.controls");
+
+    /// Dependencies that the launcher loaded successfully from its own cache.
+    private static volatile @Unmodifiable List<DependencyDescriptor> loadedDependencies = List.of();
+
     private final List<DependencyDescriptor> dependencies = DependencyDescriptor.readDependencies();
     private final List<Repository> repositories;
     private final Repository defaultRepository;
@@ -216,12 +226,31 @@ public final class SelfDependencyPatcher {
         throw new AssertionError();
     }
 
-    /**
-     * Inject them into the current classpath.
-     *
-     * @throws IOException                  When the locally cached dependency urls cannot be resolved.
-     * @throws ReflectiveOperationException When the call to add these urls to the system classpath failed.
-     */
+    /// Reuses JavaFX from the launcher JVM image or the verified dependency files it loaded.
+    /// Returns an empty string when the preset cannot reuse the launcher's runtime.
+    public static String updaterJavaFxSource() throws IOException {
+        ModuleFinder system = ModuleFinder.ofSystem();
+        if (UPDATER_JAVAFX_MODULES.stream().allMatch(module -> system.find(module).isPresent())) {
+            return "system";
+        }
+
+        List<String> paths = new ArrayList<>();
+        for (DependencyDescriptor descriptor : loadedDependencies) {
+            if (UPDATER_JAVAFX_MODULES.contains(descriptor.module)) {
+                Path path = descriptor.localPath().toAbsolutePath();
+                if (!Files.isRegularFile(path)
+                        || !descriptor.sha1().equalsIgnoreCase(DigestUtils.digestToString("SHA-1", path))) {
+                    return "";
+                }
+                paths.add(path.toString());
+            }
+        }
+        return paths.size() == UPDATER_JAVAFX_MODULES.size() ? String.join(File.pathSeparator, paths) : "";
+    }
+
+    /// Injects the cached modules and records the files available to child processes.
+    /// @throws IOException when the cached dependency URLs cannot be resolved
+    /// @throws ReflectiveOperationException when the dependencies cannot be loaded
     private void loadFromCache() throws IOException, ReflectiveOperationException {
         LOG.info(" - Loading dependencies...");
 
@@ -233,8 +262,9 @@ public final class SelfDependencyPatcher {
                 .map(DependencyDescriptor::localPath)
                 .toArray(Path[]::new);
 
-        String addOpens = JarUtils.getAttribute("hmcl.add-opens", null);
+        @Nullable String addOpens = JarUtils.getAttribute("hmcl.add-opens", null);
         JavaFXPatcher.patch(modules, jars, addOpens != null ? addOpens.split(" ") : new String[0]);
+        loadedDependencies = List.copyOf(dependencies);
     }
 
     /**
