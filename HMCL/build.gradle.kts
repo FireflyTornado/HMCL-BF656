@@ -78,6 +78,9 @@ dependencies {
     implementation(libs.nayuki.qrcodegen)
     implementation(libs.uuid.tools)
 
+    // Use the bundled updater's trust, manifest and download code for launcher preflight.
+    implementation(files("src/main/resources/assets/bf656/instance-updater/UpdateAgent_core.jar"))
+
     testImplementation(libs.jimfs)
 
     if (launcherExe.isBlank()) {

@@ -34,6 +34,7 @@ import org.jackhuang.hmcl.util.io.IOUtils;
 import org.jackhuang.hmcl.java.JavaRuntime;
 import org.jackhuang.hmcl.util.io.JarUtils;
 import org.jackhuang.hmcl.util.platform.SystemInfo;
+import org.jetbrains.annotations.Nullable;
 
 import javax.swing.*;
 import java.awt.*;
@@ -216,12 +217,9 @@ public final class SelfDependencyPatcher {
         throw new AssertionError();
     }
 
-    /**
-     * Inject them into the current classpath.
-     *
-     * @throws IOException                  When the locally cached dependency urls cannot be resolved.
-     * @throws ReflectiveOperationException When the call to add these urls to the system classpath failed.
-     */
+    /// Injects the cached modules into the current JVM.
+    /// @throws IOException when the cached dependency URLs cannot be resolved
+    /// @throws ReflectiveOperationException when the dependencies cannot be loaded
     private void loadFromCache() throws IOException, ReflectiveOperationException {
         LOG.info(" - Loading dependencies...");
 
@@ -233,7 +231,7 @@ public final class SelfDependencyPatcher {
                 .map(DependencyDescriptor::localPath)
                 .toArray(Path[]::new);
 
-        String addOpens = JarUtils.getAttribute("hmcl.add-opens", null);
+        @Nullable String addOpens = JarUtils.getAttribute("hmcl.add-opens", null);
         JavaFXPatcher.patch(modules, jars, addOpens != null ? addOpens.split(" ") : new String[0]);
     }
 

@@ -164,6 +164,15 @@ public sealed abstract class GameSettings extends ObservableSetting {
             return ignoreJavaCompatibilityWarnings;
         }
 
+        /// Whether this instance runs the BF656 updater before launching Minecraft.
+        @SerializedName("useInstanceUpdater")
+        private final SettingProperty<Boolean> useInstanceUpdater = newSettingProperty("useInstanceUpdater", false);
+
+        /// Returns the instance-only updater preference.
+        public SettingProperty<Boolean> useInstanceUpdaterProperty() {
+            return useInstanceUpdater;
+        }
+
         /// JSON adapter for instance settings.
         public static final class Adapter extends ObservableSetting.Adapter<Instance> {
             @Override

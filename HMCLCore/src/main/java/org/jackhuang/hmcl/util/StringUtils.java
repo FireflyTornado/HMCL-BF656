@@ -391,27 +391,58 @@ public final class StringUtils {
         return -1;
     }
 
-    public static List<String> tokenize(String str) {
+    /// Splits arguments using HMCL's quoting rules.
+    public static List<String> tokenize(@Nullable String str) {
         return tokenize(str, null);
     }
 
-    public static List<String> tokenize(String str, Map<String, String> vars) {
-        if (isBlank(str)) {
-            return new ArrayList<>();
-        }
-
-        if (vars == null) {
-            vars = Collections.emptyMap();
-        }
-
-        // Split the string with ' and space cleverly.
+    /// Splits arguments and applies any supplied variable substitutions.
+    public static List<String> tokenize(@Nullable String str, @Nullable Map<String, String> vars) {
         ArrayList<String> parts = new ArrayList<>();
+        visitTokens(str, vars != null ? vars : Collections.emptyMap(), (token, start, end) -> parts.add(token));
+        return parts;
+    }
+
+    /// Removes matching arguments, preserving the original spelling and quoting of every other argument.
+    public static String removeTokens(String str, Predicate<String> remove) {
+        StringBuilder remaining = new StringBuilder(str);
+        visitTokens(str, Collections.emptyMap(), new TokenVisitor() {
+            /// Number of source characters removed from earlier arguments.
+            private int removed;
+
+            /// Removes the matching span from the edited string.
+            @Override
+            public void accept(String token, int start, int end) {
+                if (remove.test(token)) {
+                    remaining.delete(start - removed, end - removed);
+                    removed += end - start;
+                }
+            }
+        });
+        return remaining.toString();
+    }
+
+    /// Receives a parsed argument and its bounds in the original text.
+    private interface TokenVisitor {
+        /// Accepts the decoded argument and its inclusive start and exclusive end.
+        void accept(String token, int start, int end);
+    }
+
+    /// Scans arguments once so inspection and editing agree on quoted argument boundaries.
+    private static void visitTokens(@Nullable String str, Map<String, String> vars, TokenVisitor visitor) {
+        if (str == null || str.isBlank()) {
+            return;
+        }
         int varEnd;
 
+        int start = 0;
         boolean hasValue = false;
         StringBuilder current = new StringBuilder(str.length());
         for (int i = 0; i < str.length(); ) {
             char c = str.charAt(i);
+            if (!hasValue && c != ' ') {
+                start = i;
+            }
             if (c == '\'') {
                 hasValue = true;
                 int end = str.indexOf(c, i + 1);
@@ -470,7 +501,7 @@ public final class StringUtils {
                 }
             } else if (c == ' ') {
                 if (hasValue) {
-                    parts.add(current.toString());
+                    visitor.accept(current.toString(), start, i);
                     current.setLength(0);
                     hasValue = false;
                 }
@@ -493,10 +524,8 @@ public final class StringUtils {
             }
         }
         if (hasValue) {
-            parts.add(current.toString());
+            visitor.accept(current.toString(), start, str.length());
         }
-
-        return parts;
     }
 
     public static String parseColorEscapes(String original) {
