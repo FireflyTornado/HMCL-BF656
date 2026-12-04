@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.bf656;
 
+import com.zack88604.autoupdater.application.StandaloneLaunchProtocol;
 import com.zack88604.autoupdater.config.AgentConfig;
 import com.zack88604.autoupdater.domain.AgentArtifact;
 import com.zack88604.autoupdater.infrastructure.http.ServerClient;
@@ -13,14 +14,17 @@ import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import java.util.Locale;
 import java.util.jar.JarFile;
 import java.util.jar.Manifest;
@@ -30,9 +34,6 @@ import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 /// Stages verified updater cores by hash and remembers the last ready release for each instance.
 @NotNullByDefault
 final class BF656UpdaterCoreCache {
-    /// Upper bound for the v3 envelope, including its base64-encoded manifest.
-    private static final int MAX_ENVELOPE_BYTES = 24 * 1024 * 1024;
-
     /// Upper bound for the executable served by the original updater's download route.
     private static final int MAX_CORE_BYTES = 64 * 1024 * 1024;
 
@@ -69,8 +70,9 @@ final class BF656UpdaterCoreCache {
     }
 
     /// Uses the bundled updater's trust, manifest and transfer logic to stage the published core.
-    @Nullable Release published(List<String> servers, String bundledHash) throws IOException {
-        ServerClient client = new ServerClient(servers, new PreflightListener(), config.getDownloadSettings());
+    @Nullable Release published(List<String> servers, String bundledHash, Runnable checkpoint, BooleanSupplier cancelled)
+            throws IOException {
+        ServerClient client = new ServerClient(servers, new PreflightListener(checkpoint), config.getDownloadSettings());
         String envelope;
         try {
             envelope = client.getWithFallback("/api/v3/manifest");
@@ -80,7 +82,9 @@ final class BF656UpdaterCoreCache {
         }
 
         // A refused first-use key or a conflicting configured key must not reopen the prompt in another process.
-        ManifestSignatureVerifier verifier = trustedVerifier(client);
+        checkpoint.run();
+        ManifestSignatureVerifier verifier = trustedVerifier(client, cancelled);
+        checkpoint.run();
         try {
             @Nullable AgentArtifact artifact = verifiedArtifact(verifier, envelope);
             if (artifact == null) {
@@ -103,11 +107,15 @@ final class BF656UpdaterCoreCache {
             return null;
         }
         try {
-            if (Files.size(readyManifest) > MAX_ENVELOPE_BYTES) {
-                throw new IOException("Cached BF656 updater manifest exceeds its allowed size");
+            String envelope;
+            try (InputStream input = Files.newInputStream(readyManifest)) {
+                byte[] bytes = input.readNBytes(ServerClient.MAX_MANIFEST_BYTES + 1);
+                if (bytes.length > ServerClient.MAX_MANIFEST_BYTES) {
+                    throw new IOException("Cached BF656 updater manifest exceeds its allowed size");
+                }
+                envelope = new String(bytes, StandardCharsets.UTF_8);
             }
-            String envelope = Files.readString(readyManifest);
-            @Nullable AgentArtifact artifact = verifiedArtifact(trustedVerifier(null), envelope);
+            @Nullable AgentArtifact artifact = verifiedArtifact(trustedVerifier(null, () -> false), envelope);
             if (artifact == null) {
                 return null;
             }
@@ -159,7 +167,8 @@ final class BF656UpdaterCoreCache {
     }
 
     /// Serializes trust changes with the standalone updater that can write the same trust record.
-    private ManifestSignatureVerifier trustedVerifier(@Nullable ServerClient client) throws IOException {
+    private ManifestSignatureVerifier trustedVerifier(@Nullable ServerClient client, BooleanSupplier cancelled)
+            throws IOException {
         Path stateDirectory = Files.createDirectories(gameDirectory.resolve(".mc-update"));
         try (FileChannel channel = FileChannel.open(stateDirectory.resolve("standalone.lock"),
                 StandardOpenOption.CREATE, StandardOpenOption.WRITE);
@@ -172,16 +181,13 @@ final class BF656UpdaterCoreCache {
                         config.getManifestPublicKey(), config.getManifestKeyId(), false);
             }
             return ManifestKeyTrustBootstrap.resolve(gameDirectory.toFile(), client,
-                    config.getManifestPublicKey(), config.getManifestKeyId(), false);
+                    config.getManifestPublicKey(), config.getManifestKeyId(), false, cancelled);
         }
     }
 
     /// Accepts core metadata only after the shared verifier authenticated the signed manifest.
     private static @Nullable AgentArtifact verifiedArtifact(ManifestSignatureVerifier verifier, String envelope)
             throws IOException {
-        if (envelope.length() > MAX_ENVELOPE_BYTES) {
-            throw new IOException("BF656 updater manifest exceeds its allowed size");
-        }
         return ManifestParser.parse(verifier.verifyEnvelope(envelope)).getAgentArtifact();
     }
 
@@ -229,8 +235,9 @@ final class BF656UpdaterCoreCache {
     private static void verifyProtocol(Path path) throws IOException {
         try (JarFile jar = new JarFile(path.toFile(), false)) {
             @Nullable Manifest manifest = jar.getManifest();
-            if (manifest == null || !"1".equals(manifest.getMainAttributes().getValue("BF656-Updater-Protocol"))) {
-                throw new IOException("BF656 updater core does not support reporting readiness");
+            if (manifest == null || !StandaloneLaunchProtocol.VERSION.equals(
+                    manifest.getMainAttributes().getValue(StandaloneLaunchProtocol.MANIFEST_ATTRIBUTE))) {
+                throw new IOException("BF656 updater core does not support the managed startup protocol");
             }
         }
     }
@@ -247,6 +254,20 @@ final class BF656UpdaterCoreCache {
     /// Routes the original transfer diagnostics to the launcher's log during preflight.
     @NotNullByDefault
     private static final class PreflightListener implements ServerClient.Listener {
+        /// Stops release preparation when its launch is cancelled.
+        private final Runnable checkCancellation;
+
+        /// Uses this launch's cancellation check for network reads and downloads.
+        private PreflightListener(Runnable checkCancellation) {
+            this.checkCancellation = checkCancellation;
+        }
+
+        /// Observes cancellation at a transfer checkpoint.
+        @Override
+        public void checkpoint() {
+            checkCancellation.run();
+        }
+
         /// Logs connection, mirror and transfer events.
         @Override
         public void onLog(String message) {

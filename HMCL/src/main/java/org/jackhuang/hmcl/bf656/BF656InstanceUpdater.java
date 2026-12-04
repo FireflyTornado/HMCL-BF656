@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-HMCL
 package org.jackhuang.hmcl.bf656;
 
+import com.zack88604.autoupdater.application.StandaloneLaunchProtocol;
 import com.zack88604.autoupdater.config.AgentConfig;
 import org.jackhuang.hmcl.Metadata;
 import org.jackhuang.hmcl.game.HMCLGameInstance;
@@ -22,15 +23,25 @@ import org.jetbrains.annotations.Unmodifiable;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.Properties;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 import static org.jackhuang.hmcl.util.i18n.I18n.i18n;
@@ -46,10 +57,13 @@ public final class BF656InstanceUpdater {
     private static final String CORE_RESOURCE = "/assets/bf656/instance-updater/UpdateAgent_core.jar";
 
     /// The SHA-256 of the bundled core, used both for verification and as its cache directory name.
-    private static final String CORE_HASH = "dc84442fb670096628b540117f54d30ab94d4eb5bec14204048f0fa3af668f08";
+    private static final String CORE_HASH = "a1b71032cefaaa2abdaebf2ce8b27db8b28b7eed97b399e46febc4c770b8dbb7";
 
-    /// The standalone core announces that the view is initialized before starting synchronization.
-    private static final String READY = "BF656_UPDATER_READY";
+    /// Time allowed for unattended initialization before trying another core.
+    private static final Duration STARTUP_TIMEOUT = Duration.ofSeconds(90);
+
+    /// How often the startup monitor checks for cancellation while waiting for a process message.
+    private static final long STARTUP_POLL_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
 
     /// The launch decision produced by the standalone updater.
     @NotNullByDefault
@@ -131,6 +145,8 @@ public final class BF656InstanceUpdater {
         private final HMCLGameInstance instance;
         /// The run directory selected during preflight.
         private final Path gameDirectory;
+        /// Whether the launcher cancelled before granting synchronization.
+        private volatile boolean cancelled;
 
         /// Captures the instance and its preflight run directory.
         private LaunchUpdate(HMCLGameInstance instance, Path gameDirectory) {
@@ -138,11 +154,20 @@ public final class BF656InstanceUpdater {
             this.gameDirectory = gameDirectory;
         }
 
-        /// Runs the updater on an I/O thread and checks its result on JavaFX.
-        public Task<Void> task() {
+        /// Cancels release preparation or a process that is still waiting for permission.
+        public void cancel() {
+            cancelled = true;
+        }
+
+        /// Runs the updater on an I/O thread and transfers cancellation to the core before it begins.
+        public Task<Void> task(Runnable disableLauncherCancellation) {
+            StartupControl control = new StartupControl(STARTUP_TIMEOUT, () -> cancelled,
+                    () -> authorizeStart(disableLauncherCancellation));
             return Task.supplyAsync(Schedulers.io(), () -> {
                 try {
-                    return synchronize(gameDirectory, Metadata.DEPENDENCIES_DIRECTORY, launcherJava());
+                    return synchronize(gameDirectory, Metadata.DEPENDENCIES_DIRECTORY, launcherJava(), control);
+                } catch (CancellationException cancelled) {
+                    throw cancelled;
                 } catch (IOException | RuntimeException failure) {
                     throw new LaunchFailure(i18n("bf656.instance_updater.failed"), failure);
                 }
@@ -159,6 +184,24 @@ public final class BF656InstanceUpdater {
                     case FAILED -> throw new LaunchFailure(i18n("bf656.instance_updater.failed"), null);
                 }
             });
+        }
+
+        /// Serializes the permission to start with the JavaFX launcher's cancel action.
+        private void authorizeStart(Runnable disableLauncherCancellation) {
+            CompletableFuture<Void> permission = new CompletableFuture<>();
+            FXUtils.runInFX(() -> {
+                if (cancelled) {
+                    permission.cancel(false);
+                    return;
+                }
+                try {
+                    disableLauncherCancellation.run();
+                    permission.complete(null);
+                } catch (RuntimeException | Error failure) {
+                    permission.completeExceptionally(failure);
+                }
+            });
+            permission.join();
         }
     }
 
@@ -237,6 +280,14 @@ public final class BF656InstanceUpdater {
     /// Tries the published core, the last ready cached core, then the bundled core as needed.
     static Result synchronize(Path gameDirectory, Path dependencies, Path javaExecutable)
             throws IOException, InterruptedException {
+        return synchronize(gameDirectory, dependencies, javaExecutable,
+                new StartupControl(STARTUP_TIMEOUT, () -> false, () -> {}));
+    }
+
+    /// Runs the verified release and fallback sequence using this launch's startup controls.
+    static Result synchronize(Path gameDirectory, Path dependencies, Path javaExecutable, StartupControl control)
+            throws IOException, InterruptedException {
+        control.checkpoint();
         Path configuration = configurationOf(gameDirectory);
         @Unmodifiable List<String> servers = configuredServers(configuration);
         if (servers.isEmpty()) {
@@ -246,16 +297,18 @@ public final class BF656InstanceUpdater {
         Files.createDirectories(gameDirectory);
         AgentConfig config = AgentConfig.loadStandalone(configuration, gameDirectory);
         BF656UpdaterCoreCache cache = new BF656UpdaterCoreCache(dependencies, configuration, gameDirectory, config);
-        @Nullable BF656UpdaterCoreCache.Release published = cache.published(servers, CORE_HASH);
+        @Nullable BF656UpdaterCoreCache.Release published =
+                cache.published(servers, CORE_HASH, control::checkpoint, control.cancelled());
+        control.checkpoint();
         if (published != null) {
             if (published.hash().equals(CORE_HASH)) {
-                Result result = runBundledCore(dependencies, configuration, gameDirectory, javaExecutable);
+                Result result = runBundledCore(dependencies, configuration, gameDirectory, javaExecutable, control);
                 if (result == Result.ALLOWED) {
                     cache.markReady(published);
                 }
                 return result;
             }
-            @Nullable Result result = runManagedCore(cache, published, configuration, gameDirectory, javaExecutable);
+            @Nullable Result result = runManagedCore(cache, published, configuration, gameDirectory, javaExecutable, control);
             if (result != null) {
                 return result;
             }
@@ -265,39 +318,43 @@ public final class BF656InstanceUpdater {
         if (stable != null && !stable.hash().equals(CORE_HASH)
                 && (published == null || !stable.hash().equals(published.hash()))) {
             @Nullable Result result = runCore(cache.path(stable.hash()), configuration, gameDirectory,
-                    javaExecutable, () -> {});
+                    javaExecutable, control, () -> {});
             if (result != null) {
                 return result;
             }
         }
-        return runBundledCore(dependencies, configuration, gameDirectory, javaExecutable);
+        return runBundledCore(dependencies, configuration, gameDirectory, javaExecutable, control);
     }
 
     /// Runs the bundled fallback using the standalone exit-code contract.
     private static Result runBundledCore(Path dependencies, Path configuration, Path gameDirectory,
-                                         Path javaExecutable)
+                                         Path javaExecutable, StartupControl control)
             throws IOException, InterruptedException {
+        control.checkpoint();
         Path core = prepareCore(dependencies);
-        return Objects.requireNonNull(runCore(core, configuration, gameDirectory, javaExecutable, null));
+        return Objects.requireNonNull(runCore(core, configuration, gameDirectory, javaExecutable, control, null));
     }
 
     /// A managed core permits fallback only if it exits before announcing readiness or fails to spawn.
     private static @Nullable Result runManagedCore(BF656UpdaterCoreCache cache, BF656UpdaterCoreCache.Release release,
-                                                   Path configuration, Path gameDirectory, Path javaExecutable)
+                                                   Path configuration, Path gameDirectory, Path javaExecutable,
+                                                   StartupControl control)
             throws IOException, InterruptedException {
         @Nullable Result result = runCore(cache.path(release.hash()), configuration, gameDirectory, javaExecutable,
-                () -> cache.markReady(release));
+                control, () -> cache.markReady(release));
         if (result == null) {
             LOG.warning("BF656 instance updater did not initialize: " + release.hash());
         }
         return result;
     }
 
-    /// Waits for one updater process to finish and reads its readiness marker before mapping its exit code.
+    /// Supervises initialization separately from synchronization, which the updater owns.
     private static @Nullable Result runCore(Path core, Path configuration, Path gameDirectory, Path javaExecutable,
-                                            @Nullable Runnable onReady)
+                                            StartupControl control, @Nullable Runnable onReady)
             throws IOException, InterruptedException {
-        ProcessBuilder command = new ProcessBuilder(javaExecutable.toString(), "-jar", core.toString(),
+        control.checkpoint();
+        ProcessBuilder command = new ProcessBuilder(javaExecutable.toString(),
+                "-D" + StandaloneLaunchProtocol.MANAGED_PROPERTY + "=true", "-jar", core.toString(),
                 "--config", configuration.toString(), "--game-dir", gameDirectory.toString())
                 .directory(gameDirectory.toFile())
                 .redirectErrorStream(true);
@@ -311,35 +368,140 @@ public final class BF656InstanceUpdater {
             LOG.warning("Could not start the BF656 instance updater", e);
             return null;
         }
-        boolean ready = false;
-        @Nullable IOException outputFailure = null;
-        try (BufferedReader output = process.inputReader()) {
-            process.getOutputStream().close();
-            for (@Nullable String line; (line = output.readLine()) != null; ) {
-                if (onReady != null && !ready && READY.equals(line)) {
-                    ready = true;
-                    onReady.run();
-                } else {
-                    LOG.info("[BF656 instance updater] " + line);
+
+        boolean startAttempted = false;
+        try {
+            BlockingQueue<StartupSignal> signals = new LinkedBlockingQueue<>(16);
+            readCoreOutput(process, signals);
+            process.onExit().thenRun(() -> signals.offer(StartupSignal.ENDED));
+            if (!awaitReady(signals, control)) {
+                control.checkpoint();
+                if (!process.isAlive() && resultForExitCode(process.exitValue()) == Result.CANCELLED) {
+                    return Result.CANCELLED;
                 }
+                return onReady == null ? Result.FAILED : null;
             }
-        } catch (IOException e) {
-            LOG.warning("Could not read BF656 instance updater output", e);
-            outputFailure = e;
-        }
-        int exitCode = process.waitFor();
-        if (onReady != null && !ready) {
-            // A broken output pipe cannot prove the process stopped before touching game files.
-            if (outputFailure != null) {
-                throw outputFailure;
+            control.checkpoint();
+            control.authorize().run();
+            control.checkpoint();
+
+            // Once the command can reach the core, only the updater may stop synchronization.
+            startAttempted = true;
+            try (OutputStream commands = process.getOutputStream()) {
+                commands.write((StandaloneLaunchProtocol.START + "\n").getBytes(StandardCharsets.UTF_8));
+                commands.flush();
+            } catch (IOException error) {
+                if (resultForExitCode(process.waitFor()) == Result.CANCELLED) {
+                    return Result.CANCELLED;
+                }
+                throw error;
             }
-            return null;
+            if (onReady != null) {
+                onReady.run();
+            }
+
+            int exitCode = process.waitFor();
+            Result result = resultForExitCode(exitCode);
+            if (result == Result.FAILED) {
+                LOG.warning("BF656 instance updater exited with code " + exitCode);
+            }
+            return result;
+        } finally {
+            if (!startAttempted) {
+                stopUnstartedCore(process);
+            }
         }
-        Result result = resultForExitCode(exitCode);
-        if (result == Result.FAILED) {
-            LOG.warning("BF656 instance updater exited with code " + exitCode);
+    }
+
+    /// Reads the protocol and logs without letting a silent child block the startup deadline.
+    private static void readCoreOutput(Process process, BlockingQueue<StartupSignal> signals) {
+        Thread reader = new Thread(() -> {
+            try (BufferedReader output = process.inputReader(StandardCharsets.UTF_8)) {
+                for (@Nullable String line; (line = output.readLine()) != null; ) {
+                    @Nullable StartupSignal signal = switch (line) {
+                        case StandaloneLaunchProtocol.READY -> StartupSignal.READY;
+                        case StandaloneLaunchProtocol.WAITING_FOR_PLAYER -> StartupSignal.WAITING_FOR_PLAYER;
+                        case StandaloneLaunchProtocol.PLAYER_RESPONDED -> StartupSignal.PLAYER_RESPONDED;
+                        default -> null;
+                    };
+                    if (signal == null) {
+                        LOG.info("[BF656 instance updater] " + line);
+                    } else {
+                        signals.offer(signal);
+                    }
+                }
+            } catch (IOException e) {
+                if (process.isAlive()) {
+                    LOG.warning("Could not read BF656 instance updater output", e);
+                }
+            } finally {
+                signals.offer(StartupSignal.ENDED);
+            }
+        }, "bf656-updater-output");
+        reader.setDaemon(true);
+        reader.start();
+    }
+
+    /// Waits for readiness with a finite deadline, except during the core's own preset prompts.
+    private static boolean awaitReady(BlockingQueue<StartupSignal> signals, StartupControl control)
+            throws InterruptedException {
+        long budget = control.timeout().toNanos();
+        long deadline = System.nanoTime() + budget;
+        boolean waitingForPlayer = false;
+        while (true) {
+            control.checkpoint();
+            long remaining = waitingForPlayer ? STARTUP_POLL_NANOS : deadline - System.nanoTime();
+            if (remaining <= 0) {
+                LOG.warning("Timed out waiting for the BF656 instance updater to initialize");
+                return false;
+            }
+            @Nullable StartupSignal signal = signals.poll(Math.min(STARTUP_POLL_NANOS, remaining), TimeUnit.NANOSECONDS);
+            if (signal == StartupSignal.READY) {
+                return true;
+            }
+            if (signal == StartupSignal.ENDED) {
+                return false;
+            }
+            if (signal == StartupSignal.WAITING_FOR_PLAYER) {
+                waitingForPlayer = true;
+            } else if (signal == StartupSignal.PLAYER_RESPONDED && waitingForPlayer) {
+                waitingForPlayer = false;
+                deadline = System.nanoTime() + budget;
+            }
         }
-        return result;
+    }
+
+    /// Stops an unauthorised core and its helpers before allowing another core to try the directory.
+    private static void stopUnstartedCore(Process process) throws IOException, InterruptedException {
+        @Unmodifiable List<ProcessHandle> helpers = process.descendants().toList();
+        process.destroyForcibly();
+        helpers.forEach(ProcessHandle::destroyForcibly);
+        CompletableFuture<?> @Unmodifiable [] exits = helpers.stream().filter(ProcessHandle::isAlive)
+                .map(ProcessHandle::onExit).toArray(CompletableFuture<?>[]::new);
+        try {
+            if (!process.waitFor(5, TimeUnit.SECONDS)) {
+                throw new IOException("Could not stop the BF656 instance updater during startup");
+            }
+            CompletableFuture.allOf(exits).get(5, TimeUnit.SECONDS);
+        } catch (ExecutionException | TimeoutException e) {
+            throw new IOException("Could not stop the BF656 instance updater helpers during startup", e);
+        }
+    }
+
+    /// Startup signals sent by a standalone core or detected through its output/exit.
+    private enum StartupSignal {
+        READY, WAITING_FOR_PLAYER, PLAYER_RESPONDED, ENDED
+    }
+
+    /// The startup budget and the launcher-authorised boundary for one update attempt.
+    @NotNullByDefault
+    record StartupControl(Duration timeout, BooleanSupplier cancelled, Runnable authorize) {
+        /// Rejects launcher cancellation before an updater may synchronize.
+        void checkpoint() {
+            if (cancelled.getAsBoolean()) {
+                throw new CancellationException();
+            }
+        }
     }
 
     /// Maps the standalone process contract to the launch gate, including unexpected exits.

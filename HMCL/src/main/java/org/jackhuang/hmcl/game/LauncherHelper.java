@@ -169,7 +169,6 @@ public final class LauncherHelper {
 
         HMCLGameRepository repository = repository();
         DefaultDependencyManager dependencyManager = repository.getDependency();
-        boolean integrityCheck = gameInstance.unmarkLaunchedAbnormally();
         CountDownLatch launchingLatch = new CountDownLatch(1);
         List<String> javaAgents = new ArrayList<>(0);
         List<String> javaArguments = new ArrayList<>(0);
@@ -180,9 +179,8 @@ public final class LauncherHelper {
             return checkGameState(gameInstance, setting, context.launchManifest);
         };
         Task<JavaRuntime> javaCheck = update == null ? prepareGame.get() : Task.composeAsync(Schedulers.javafx(), () -> {
-            // The updater owns safe cancellation while its process can change files.
-            launchingStepsPane.setCancel(null);
-            return update.task();
+            launchingStepsPane.setCancel(ignored -> update.cancel());
+            return update.task(() -> launchingStepsPane.setCancel(null));
         }).withStage(INSTANCE_UPDATE_STAGE).thenComposeAsync(Schedulers.javafx(), () -> {
             launchingStepsPane.setCancel(TaskCancellationAction.NORMAL);
             return prepareGame.get();
@@ -214,6 +212,7 @@ public final class LauncherHelper {
                     context.launchManifest = NativePatcher.patchNative(gameInstance, context.launchManifest, java, setting, javaArguments);
                     if (setting.getInheritable(GameSettings::notCheckGameProperty))
                         return null;
+                    boolean integrityCheck = gameInstance.unmarkLaunchedAbnormally();
                     return Task.allOf(
                             dependencyManager.checkGameCompletionAsync(gameInstance, context.launchManifest, integrityCheck),
                             Task.composeAsync(() -> {
