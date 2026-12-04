@@ -195,7 +195,7 @@ public final class LauncherHelper {
                 new Task.StagesHint("launch.state.memory_cleanup"),
                 new Task.StagesHint("launch.state.waiting_launching")));
         if (update != null) {
-            stages.addFirst(new Task.StagesHint(INSTANCE_UPDATE_STAGE));
+            stages.add(0, new Task.StagesHint(INSTANCE_UPDATE_STAGE));
         }
         TaskExecutor executor = javaCheck
                 .thenComposeAsync(java -> Task.composeAsync(() -> {
