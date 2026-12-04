@@ -5,12 +5,12 @@ package org.jackhuang.hmcl.bf656;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.zack88604.autoupdater.application.StandaloneLaunchProtocol;
-import com.zack88604.autoupdater.config.AgentConfig;
 import com.zack88604.autoupdater.config.DownloadSettings;
 import com.zack88604.autoupdater.infrastructure.http.ServerClient;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -23,6 +23,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -33,17 +34,19 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Properties;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.jar.Attributes;
 import java.util.jar.JarEntry;
+import java.util.jar.JarFile;
 import java.util.jar.JarOutputStream;
 import java.util.jar.Manifest;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -57,11 +60,14 @@ class BF656UpdaterCoreCacheTest {
         KeyPair otherPublisher = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
         String pin = Base64.getEncoder().encodeToString(publisher.getPublic().getEncoded());
         String keyId = keyId(publisher);
+        core(directory, "bundled", Startup.READY, 0, StandaloneLaunchProtocol.VERSION);
+        Path bundled = directory.resolve("bundled.jar");
         byte[] stable = core(directory, "stable", Startup.READY, 0, StandaloneLaunchProtocol.VERSION);
         byte[] failsToStart = core(directory, "startup-failed", Startup.EXIT, 1, StandaloneLaunchProtocol.VERSION);
         byte[] failsAfterReady = core(directory, "sync-failed", Startup.READY, 1, StandaloneLaunchProtocol.VERSION);
         byte[] legacy = core(directory, "legacy", Startup.EXIT, 0, "1");
         Path dependencies = directory.resolve("dependencies");
+        Path cache = BF656UpdaterCoreCache.cacheDirectory(dependencies).resolve("remote-core.zip");
         Path game = Files.createDirectory(directory.resolve("game"));
         Path config = game.resolve("mc-update.properties");
         AtomicReference<byte[]> envelope = new AtomicReference<>(signed(publisher, stable, true));
@@ -83,19 +89,20 @@ class BF656UpdaterCoreCacheTest {
         Files.writeString(config, serverConfig + "manifest-public-key=" + pin + "\nmanifest-key-id=" + keyId + "\n");
         server.start();
         try {
-            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies));
+            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies, bundled));
+            assertTrue(Files.isRegularFile(cache));
             Path trust = game.resolve(".mc-update/manifest-key-trust.properties");
             assertTrue(Files.readString(trust).contains("key-id=" + keyId));
             Files.writeString(config, serverConfig);
-            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies));
+            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies, bundled));
             assertEquals(1, agentRequests.get());
 
             envelope.set(signed(otherPublisher, failsToStart, true));
-            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies));
+            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies, bundled));
             envelope.set(signed(publisher, failsToStart, false));
-            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies));
+            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies, bundled));
             envelope.set(signed(publisher, failsToStart, true, "0".repeat(64)));
-            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies));
+            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies, bundled));
             assertEquals(1, agentRequests.get());
             assertEquals(0, keyRequests.get());
 
@@ -103,40 +110,134 @@ class BF656UpdaterCoreCacheTest {
             byte[] corrupt = failsToStart.clone();
             corrupt[0] ^= 1;
             jar.set(corrupt);
-            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies));
+            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies, bundled));
             assertEquals(2, agentRequests.get());
             jar.set(failsToStart);
-            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies));
-            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies));
-            assertEquals(3, agentRequests.get());
+            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies, bundled));
+            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies, bundled));
+            assertEquals(4, agentRequests.get());
 
             envelope.set(signed(publisher, legacy, true));
             jar.set(legacy);
-            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies));
-            assertEquals(4, agentRequests.get());
+            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies, bundled));
+            assertEquals(5, agentRequests.get());
 
             envelope.set(signed(publisher, failsAfterReady, true));
             jar.set(failsAfterReady);
-            assertEquals(BF656InstanceUpdater.Result.FAILED, synchronize(game, dependencies));
-            assertEquals(5, agentRequests.get());
+            assertEquals(BF656InstanceUpdater.Result.FAILED, synchronize(game, dependencies, bundled));
+            assertEquals(6, agentRequests.get());
+            try (var entries = Files.list(cache.getParent())) {
+                assertEquals(List.of(cache), entries.toList());
+            }
         } finally {
             server.stop(0);
         }
-        assertEquals(BF656InstanceUpdater.Result.FAILED, synchronize(game, dependencies));
-        assertEquals("stable\n".repeat(6) + "startup-failed\nstable\nstartup-failed\nstable\n"
-                        + "stable\nsync-failed\nsync-failed\n",
+        assertEquals(BF656InstanceUpdater.Result.FAILED, synchronize(game, dependencies, bundled));
+        assertEquals("stable\n".repeat(2) + "bundled\n".repeat(4)
+                        + "startup-failed\nbundled\n".repeat(2) + "bundled\nsync-failed\nsync-failed\n",
                 Files.readString(game.resolve("starts.txt")));
 
-        Path otherConfig = Files.createDirectory(directory.resolve("other-instance")).resolve("mc-update.properties");
-        Files.writeString(otherConfig, serverConfig);
-        BF656UpdaterCoreCache otherInstance = new BF656UpdaterCoreCache(dependencies, otherConfig, game,
-                AgentConfig.loadStandalone(otherConfig, game));
-        assertNull(otherInstance.lastReady(""));
-        Files.write(config.resolveSibling(".mc-update/bf656-last-ready-manifest.json"),
-                signed(publisher, failsAfterReady, false));
-        BF656UpdaterCoreCache instance = new BF656UpdaterCoreCache(dependencies, config, game,
-                AgentConfig.loadStandalone(config, game));
-        assertNull(instance.lastReady(""));
+        Path otherGame = Files.createDirectory(directory.resolve("other-instance"));
+        Files.writeString(otherGame.resolve("mc-update.properties"), serverConfig);
+        assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(otherGame, dependencies, bundled));
+        assertEquals("bundled\n", Files.readString(otherGame.resolve("starts.txt")));
+    }
+
+    /// Uses the new core even when saving its cache fails, then replaces the cache on the next launch.
+    @Test
+    void retriesCacheReplacementWithoutBlockingTheNewCore(@TempDir Path directory) throws Exception {
+        KeyPair publisher = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        core(directory, "bundled", Startup.READY, 0, StandaloneLaunchProtocol.VERSION);
+        Path bundled = directory.resolve("bundled.jar");
+        byte @Unmodifiable [] oldCore = core(directory, "old", Startup.READY, 0, StandaloneLaunchProtocol.VERSION);
+        byte @Unmodifiable [] newCore = core(directory, "new", Startup.READY, 0, StandaloneLaunchProtocol.VERSION);
+        Path game = Files.createDirectory(directory.resolve("game"));
+        Path dependencies = directory.resolve("dependencies");
+        Path cache = BF656UpdaterCoreCache.cacheDirectory(dependencies).resolve("remote-core.zip");
+        AtomicReference<byte[]> envelope = new AtomicReference<>(signed(publisher, oldCore, true));
+        AtomicReference<byte[]> artifact = new AtomicReference<>(oldCore);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v3/manifest", exchange -> respond(exchange, 200, envelope.get()));
+        server.createContext("/api/agent", exchange -> respond(exchange, 200, artifact.get()));
+        writeConfig(game, server, publisher);
+        server.start();
+        try {
+            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies, bundled));
+            Path previous = Files.move(cache, directory.resolve("previous.zip"));
+            Path blocker = Files.writeString(Files.createDirectory(cache).resolve("blocker"), "occupied");
+            envelope.set(signed(publisher, newCore, true));
+            artifact.set(newCore);
+
+            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies, bundled));
+            assertTrue(Files.isRegularFile(blocker));
+            assertEquals("old\nnew\n", Files.readString(game.resolve("syncs.txt")));
+
+            Files.delete(blocker);
+            Files.delete(cache);
+            Files.move(previous, cache);
+            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies, bundled));
+            try (var entries = Files.list(cache.getParent())) {
+                assertEquals(List.of(cache), entries.toList());
+            }
+        } finally {
+            server.stop(0);
+        }
+        assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies, bundled));
+        assertEquals("old\nnew\nnew\nnew\n", Files.readString(game.resolve("syncs.txt")));
+    }
+
+    /// Replacing the shared remote cache leaves the previous child's private JAR available until it exits.
+    @Test
+    void replacesTheCacheWhileAnotherCoreIsRunning(@TempDir Path directory) throws Exception {
+        KeyPair publisher = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        core(directory, "bundled", Startup.READY, 0, StandaloneLaunchProtocol.VERSION);
+        Path bundled = directory.resolve("bundled.jar");
+        byte @Unmodifiable [] oldCore = core(directory, "old", Startup.HOLD, 0, StandaloneLaunchProtocol.VERSION);
+        byte @Unmodifiable [] newCore = core(directory, "new", Startup.READY, 0, StandaloneLaunchProtocol.VERSION);
+        Path firstGame = Files.createDirectory(directory.resolve("first"));
+        Path secondGame = Files.createDirectory(directory.resolve("second"));
+        Path dependencies = directory.resolve("dependencies");
+        Path cache = BF656UpdaterCoreCache.cacheDirectory(dependencies).resolve("remote-core.zip");
+        Path running = firstGame.resolve("running.txt");
+        Path release = firstGame.resolve("finish");
+        AtomicReference<byte[]> envelope = new AtomicReference<>(signed(publisher, oldCore, true));
+        AtomicReference<byte[]> artifact = new AtomicReference<>(oldCore);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v3/manifest", exchange -> respond(exchange, 200, envelope.get()));
+        server.createContext("/api/agent", exchange -> respond(exchange, 200, artifact.get()));
+        writeConfig(firstGame, server, publisher);
+        writeConfig(secondGame, server, publisher);
+        server.start();
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            var first = executor.submit(() -> synchronize(firstGame, dependencies, bundled));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+            while ((!Files.exists(running) || !Files.isRegularFile(cache)) && !first.isDone()
+                    && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
+            assertTrue(Files.exists(running));
+            assertTrue(Files.isRegularFile(cache));
+            envelope.set(signed(publisher, newCore, true));
+            artifact.set(newCore);
+            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(secondGame, dependencies, bundled));
+            assertEquals("new\n", Files.readString(secondGame.resolve("syncs.txt")));
+            assertFalse(first.isDone());
+            Files.writeString(release, "");
+            assertEquals(BF656InstanceUpdater.Result.ALLOWED, first.get(20, TimeUnit.SECONDS));
+            assertEquals("old\n", Files.readString(firstGame.resolve("syncs.txt")));
+        } finally {
+            if (!Files.exists(release)) {
+                Files.writeString(release, "");
+            }
+            executor.shutdown();
+            server.stop(0);
+            if (!executor.awaitTermination(20, TimeUnit.SECONDS)) {
+                executor.shutdownNow();
+            }
+        }
+        assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(secondGame, dependencies, bundled));
+        assertEquals("new\nnew\n", Files.readString(secondGame.resolve("syncs.txt")));
     }
 
     /// A chunked response must obey a byte limit even when the mirror omits Content-Length.
@@ -176,6 +277,8 @@ class BF656UpdaterCoreCacheTest {
     @Test
     void stopsAnUnreadyCoreBeforeFallingBackAndHonorsCancellation(@TempDir Path directory) throws Exception {
         KeyPair publisher = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        core(directory, "bundled", Startup.READY, 0, StandaloneLaunchProtocol.VERSION);
+        Path bundled = directory.resolve("bundled.jar");
         byte[] stable = core(directory, "stable", Startup.READY, 0, StandaloneLaunchProtocol.VERSION);
         byte[] stalled = core(directory, "stalled", Startup.STALL, 1, StandaloneLaunchProtocol.VERSION);
         byte[] waiting = core(directory, "waiting", Startup.PROMPT, 0, StandaloneLaunchProtocol.VERSION);
@@ -193,28 +296,28 @@ class BF656UpdaterCoreCacheTest {
                         + "manifest-key-id=" + keyId(publisher) + "\n");
         server.start();
         try {
-            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies));
+            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, dependencies, bundled));
             envelope.set(signed(publisher, stalled, true));
             artifact.set(stalled);
             var deadline = Duration.ofSeconds(3);
             var normal = new BF656InstanceUpdater.StartupControl(deadline, () -> false, () -> {});
             assertEquals(BF656InstanceUpdater.Result.ALLOWED,
-                    BF656InstanceUpdater.synchronize(game, dependencies, testJava(), normal));
+                    synchronize(game, dependencies, bundled, normal));
             assertFalse(coreIsAlive(pidFile));
-            assertEquals("stable\nstalled\nstable\n", Files.readString(game.resolve("starts.txt")));
+            assertEquals("stable\nstalled\nbundled\n", Files.readString(game.resolve("starts.txt")));
 
             Files.delete(pidFile);
             var cancelled = new BF656InstanceUpdater.StartupControl(deadline, () -> Files.exists(pidFile), () -> {});
             assertThrows(CancellationException.class,
-                    () -> BF656InstanceUpdater.synchronize(game, dependencies, testJava(), cancelled));
+                    () -> synchronize(game, dependencies, bundled, cancelled));
             assertFalse(coreIsAlive(pidFile));
-            assertEquals("stable\nstalled\nstable\nstalled\n", Files.readString(game.resolve("starts.txt")));
+            assertEquals("stable\nstalled\nbundled\nstalled\n", Files.readString(game.resolve("starts.txt")));
 
             envelope.set(signed(publisher, waiting, true));
             artifact.set(waiting);
             assertEquals(BF656InstanceUpdater.Result.ALLOWED,
-                    BF656InstanceUpdater.synchronize(game, dependencies, testJava(), normal));
-            assertEquals("stable\nstable\nwaiting\n", Files.readString(game.resolve("syncs.txt")));
+                    synchronize(game, dependencies, bundled, normal));
+            assertEquals("stable\nbundled\nwaiting\n", Files.readString(game.resolve("syncs.txt")));
         } finally {
             server.stop(0);
         }
@@ -257,16 +360,34 @@ class BF656UpdaterCoreCacheTest {
         public void onDownloadProgress(long total, long received) {}
     }
 
-    /// Runs the test core with the Java runtime that is executing this test.
-    private static BF656InstanceUpdater.Result synchronize(Path game, Path dependencies)
+    /// Runs the test launch with the default startup deadline and the test bundle.
+    private static BF656InstanceUpdater.Result synchronize(Path game, Path dependencies, Path bundled)
             throws IOException, InterruptedException {
-        return BF656InstanceUpdater.synchronize(game, dependencies, testJava());
+        return synchronize(game, dependencies, bundled,
+                new BF656InstanceUpdater.StartupControl(Duration.ofSeconds(30), () -> false, () -> {}));
+    }
+
+    /// Runs the test core with the Java runtime that is executing this test.
+    private static BF656InstanceUpdater.Result synchronize(Path game, Path dependencies, Path bundled,
+                                                           BF656InstanceUpdater.StartupControl control)
+            throws IOException, InterruptedException {
+        return BF656InstanceUpdater.synchronize(game, dependencies, testJava(), control,
+                DigestUtils.digestToString("SHA-256", bundled),
+                target -> Files.copy(bundled, target, StandardCopyOption.REPLACE_EXISTING));
     }
 
     /// Resolves this test JVM's launcher for the same Java version on every platform.
     private static Path testJava() {
         Path java = Path.of(System.getProperty("java.home"), "bin", "java");
         return Files.isRegularFile(java) ? java : java.resolveSibling("java.exe");
+    }
+
+    /// Configures a loopback update server and pins the fixture publisher for an instance.
+    private static void writeConfig(Path game, HttpServer server, KeyPair publisher) throws IOException {
+        Files.writeString(game.resolve("mc-update.properties"),
+                "server=http://127.0.0.1:" + server.getAddress().getPort() + "\n"
+                        + "manifest-public-key=" + Base64.getEncoder().encodeToString(publisher.getPublic().getEncoded()) + "\n"
+                        + "manifest-key-id=" + keyId(publisher) + "\n");
     }
 
     /// Wraps the current fixture in the same envelope format as the publishing server.
@@ -301,9 +422,11 @@ class BF656UpdaterCoreCacheTest {
         return "ed25519-" + DigestUtils.digestToString("SHA-256", pair.getPublic().getEncoded()).substring(0, 16);
     }
 
-    /// Behavior of a test core before it is allowed to synchronize.
+    /// Behavior of a test core during startup or synchronization.
     private enum Startup {
-        READY, EXIT, STALL, PROMPT
+        READY, EXIT, STALL, PROMPT,
+        /// Waits after START so another launch can replace the shared cache first.
+        HOLD
     }
 
     /// Packages a tiny subprocess fixture with configurable startup and sync outcomes.
@@ -361,11 +484,25 @@ class BF656UpdaterCoreCacheTest {
                 Thread.sleep(3_500);
                 System.out.println(StandaloneLaunchProtocol.PLAYER_RESPONDED);
             }
-            if ("READY".equals(startup) || "PROMPT".equals(startup)) {
+            if ("READY".equals(startup) || "PROMPT".equals(startup) || "HOLD".equals(startup)) {
                 System.out.println(StandaloneLaunchProtocol.READY);
                 BufferedReader commands = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
                 if (!StandaloneLaunchProtocol.START.equals(commands.readLine())) {
                     System.exit(3);
+                }
+                if ("HOLD".equals(startup)) {
+                    Files.writeString(Path.of("running.txt"), "");
+                    Path finish = Path.of("finish");
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
+                    while (!Files.exists(finish) && System.nanoTime() < deadline) {
+                        Thread.sleep(10);
+                    }
+                    Path runningJar = Path.of(TestCore.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+                    try (JarFile jar = new JarFile(runningJar.toFile())) {
+                        if (jar.getJarEntry("fixture.properties") == null || !Files.exists(finish)) {
+                            System.exit(1);
+                        }
+                    }
                 }
                 Files.writeString(Path.of("syncs.txt"), properties.getProperty("label") + "\n",
                         StandardOpenOption.CREATE, StandardOpenOption.APPEND);

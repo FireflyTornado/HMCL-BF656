@@ -89,7 +89,7 @@ public final class BF656InstanceUpdaterTest {
     void verifiesAndReusesTheBundledCore(@TempDir Path dependencies) throws IOException {
         Path cached = BF656InstanceUpdater.prepareCore(dependencies);
         String digest = DigestUtils.digestToString("SHA-256", cached);
-        assertEquals(digest, cached.getParent().getFileName().toString());
+        assertEquals("bundled", cached.getParent().getFileName().toString());
         try (JarFile jar = new JarFile(cached.toFile())) {
             assertEquals("com.zack88604.autoupdater.bootstrap.StandaloneUpdater",
                     jar.getManifest().getMainAttributes().getValue("Main-Class"));

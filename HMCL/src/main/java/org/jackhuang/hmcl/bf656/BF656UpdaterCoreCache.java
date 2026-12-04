@@ -12,26 +12,30 @@ import com.zack88604.autoupdater.infrastructure.security.ManifestSignatureVerifi
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.Unmodifiable;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.List;
-import java.util.function.BooleanSupplier;
 import java.util.Locale;
+import java.util.function.BooleanSupplier;
 import java.util.jar.JarFile;
 import java.util.jar.Manifest;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import java.util.zip.ZipOutputStream;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-/// Stages verified updater cores by hash and remembers the last ready release for each instance.
+/// Stages a private copy for each launch and keeps one signed remote release in the shared cache.
 @NotNullByDefault
 final class BF656UpdaterCoreCache {
     /// Upper bound for the executable served by the original updater's download route.
@@ -40,11 +44,14 @@ final class BF656UpdaterCoreCache {
     /// File name shared by bundled and downloaded core JARs.
     private static final String CORE_FILENAME = "UpdateAgent_core.jar";
 
-    /// Cache directory shared by instances. Each JAR is verified against the instance's signed manifest.
-    private final Path directory;
+    /// Signed v3 envelope stored alongside its JAR in the remote archive.
+    private static final String MANIFEST_ENTRY = "manifest.json";
 
-    /// Last ready signed manifest, stored beside the instance's updater configuration.
-    private final Path readyManifest;
+    /// The shared remote JAR and its signed envelope are replaced together.
+    private final Path remoteArchive;
+
+    /// The old cache root, used to reuse downloads from launchers that ran directly from hash directories.
+    private final Path legacyDirectory;
 
     /// Directory used by the original updater for resource trust and the standalone process lock.
     private final Path gameDirectory;
@@ -57,28 +64,35 @@ final class BF656UpdaterCoreCache {
     /// @param size exact size of the published JAR, in bytes
     /// @param envelope original signed v3 manifest
     @NotNullByDefault
-    record Release(String hash, long size, String envelope) {
+    private record Release(String hash, long size, String envelope) {
     }
 
-    /// Keeps executable bytes in the common cache and the fallback decision with the instance.
-    BF656UpdaterCoreCache(Path dependencies, Path configuration, Path gameDirectory, AgentConfig config) {
-        this.directory = cacheDirectory(dependencies);
-        this.readyManifest = configuration.toAbsolutePath().resolveSibling(".mc-update")
-                .resolve("bf656-last-ready-manifest.json");
+    /// A verified working copy and the envelope to save once its child is ready, when needed.
+    /// @param hash digest used to identify the selected core in diagnostics
+    /// @param envelopeToSave fresh signed envelope, or null when this cached release needs no write
+    @NotNullByDefault
+    record Candidate(String hash, @Nullable String envelopeToSave) {
+    }
+
+    /// Resolves the shared archive and the trust configuration for this launch.
+    BF656UpdaterCoreCache(Path dependencies, Path gameDirectory, AgentConfig config) {
+        this.legacyDirectory = cacheDirectory(dependencies);
+        this.remoteArchive = legacyDirectory.resolve("remote-core.zip");
         this.gameDirectory = gameDirectory;
         this.config = config;
     }
 
-    /// Uses the bundled updater's trust, manifest and transfer logic to stage the published core.
-    @Nullable Release published(List<String> servers, String bundledHash, Runnable checkpoint, BooleanSupplier cancelled)
-            throws IOException {
+    /// Stages the published core for this launch, or the offline cache when the manifest is unreachable.
+    @Nullable Candidate stageRemote(List<String> servers, String bundledHash, Path workingJar, Runnable checkpoint,
+                                    BooleanSupplier cancelled) throws IOException {
         ServerClient client = new ServerClient(servers, new PreflightListener(checkpoint), config.getDownloadSettings());
         String envelope;
         try {
             envelope = client.getWithFallback("/api/v3/manifest");
         } catch (IOException e) {
             LOG.warning("Could not obtain the BF656 updater manifest", e);
-            return null;
+            checkpoint.run();
+            return stageOffline(bundledHash, workingJar, cancelled);
         }
 
         // A refused first-use key or a conflicting configured key must not reopen the prompt in another process.
@@ -91,78 +105,170 @@ final class BF656UpdaterCoreCache {
                 return null;
             }
             Release release = releaseOf(artifact, envelope);
-            if (!release.hash().equals(bundledHash)) {
-                stage(client, artifact, release);
+            if (release.hash().equals(bundledHash)) {
+                return null;
             }
-            return release;
+            @Nullable Candidate cached = stageCached(release, workingJar);
+            if (cached != null) {
+                return cached;
+            }
+            if (!stageLegacy(release, workingJar)) {
+                client.downloadWithFallback(artifact.getPath(), workingJar.toFile(), release.size(), release.hash());
+                verifyProtocol(workingJar);
+            }
+            return new Candidate(release.hash(), release.envelope());
         } catch (IOException e) {
             LOG.warning("Could not obtain a verified BF656 updater release", e);
             return null;
         }
     }
 
-    /// Revalidates the last ready core with the original updater's offline trust and manifest rules.
-    @Nullable Release lastReady(String bundledHash) {
-        if (!Files.isRegularFile(readyManifest)) {
-            return null;
-        }
+    /// Checks the cached release with this instance's offline trust and stages its verified JAR.
+    private @Nullable Candidate stageOffline(String bundledHash, Path workingJar, BooleanSupplier cancelled) {
         try {
-            String envelope;
-            try (InputStream input = Files.newInputStream(readyManifest)) {
-                byte[] bytes = input.readNBytes(ServerClient.MAX_MANIFEST_BYTES + 1);
-                if (bytes.length > ServerClient.MAX_MANIFEST_BYTES) {
-                    throw new IOException("Cached BF656 updater manifest exceeds its allowed size");
+            if (Files.isRegularFile(remoteArchive)) {
+                try (ZipFile archive = new ZipFile(remoteArchive.toFile())) {
+                    @Nullable ZipEntry manifest = archive.getEntry(MANIFEST_ENTRY);
+                    if (manifest == null) {
+                        return null;
+                    }
+                    try (InputStream input = archive.getInputStream(manifest)) {
+                        @Nullable Release release = readRelease(input, cancelled);
+                        if (release != null && !release.hash().equals(bundledHash)
+                                && stageArchiveJar(archive, release, workingJar)) {
+                            return new Candidate(release.hash(), null);
+                        }
+                        return null;
+                    }
                 }
-                envelope = new String(bytes, StandardCharsets.UTF_8);
             }
-            @Nullable AgentArtifact artifact = verifiedArtifact(trustedVerifier(null, () -> false), envelope);
-            if (artifact == null) {
-                return null;
-            }
-            Release release = releaseOf(artifact, envelope);
-            if (!release.hash().equals(bundledHash)) {
-                Path jar = path(release.hash());
-                if (!matches(jar, release)) {
-                    throw new IOException("Cached BF656 updater core does not match the signed manifest");
+
+            // An existing installation can still start offline before its first online launch.
+            Path legacyManifest = gameDirectory.resolve(".mc-update/bf656-last-ready-manifest.json");
+            if (Files.isRegularFile(legacyManifest)) {
+                try (InputStream input = Files.newInputStream(legacyManifest)) {
+                    @Nullable Release release = readRelease(input, cancelled);
+                    if (release != null && !release.hash().equals(bundledHash) && stageLegacy(release, workingJar)) {
+                        return new Candidate(release.hash(), null);
+                    }
                 }
-                verifyProtocol(jar);
             }
-            return release;
         } catch (IOException e) {
-            LOG.warning("Could not reuse the last ready BF656 updater", e);
-            return null;
+            LOG.warning("Could not reuse the cached BF656 updater", e);
         }
+        return null;
     }
 
-    /// Promotes a candidate after its process announces readiness.
-    void markReady(Release release) {
+    /// Reads an offline manifest within the same bound as manifests received over HTTP.
+    private @Nullable Release readRelease(InputStream input, BooleanSupplier cancelled) throws IOException {
+        String envelope = readEnvelope(input);
+        @Nullable AgentArtifact artifact = verifiedArtifact(trustedVerifier(null, cancelled), envelope);
+        return artifact == null ? null : releaseOf(artifact, envelope);
+    }
+
+    /// Reads a cached envelope without allowing oversized metadata.
+    private static String readEnvelope(InputStream input) throws IOException {
+        byte @Unmodifiable [] bytes = input.readNBytes(ServerClient.MAX_MANIFEST_BYTES + 1);
+        if (bytes.length > ServerClient.MAX_MANIFEST_BYTES) {
+            throw new IOException("Cached BF656 updater manifest exceeds its allowed size");
+        }
+        return new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    /// Publishes the JAR and signed envelope together after the launcher sends the start command.
+    void remember(Candidate candidate, Path workingJar) {
+        @Nullable String envelope = candidate.envelopeToSave();
+        if (envelope == null) {
+            return;
+        }
         try {
-            Path parent = readyManifest.getParent();
+            Path parent = remoteArchive.getParent();
             Files.createDirectories(parent);
             Path temporary = Files.createTempFile(parent, "updater-", ".tmp");
             try {
-                Files.writeString(temporary, release.envelope());
-                replace(temporary, readyManifest);
+                try (ZipOutputStream archive = new ZipOutputStream(Files.newOutputStream(temporary))) {
+                    // JAR entries are already compressed.
+                    archive.setLevel(0);
+                    archive.putNextEntry(new ZipEntry(MANIFEST_ENTRY));
+                    archive.write(envelope.getBytes(StandardCharsets.UTF_8));
+                    archive.closeEntry();
+                    archive.putNextEntry(new ZipEntry(CORE_FILENAME));
+                    Files.copy(workingJar, archive);
+                }
+                // An unavailable atomic replacement leaves the existing cache intact.
+                Files.move(temporary, remoteArchive, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } finally {
                 Files.deleteIfExists(temporary);
             }
         } catch (IOException e) {
-            LOG.warning("Could not save the last ready BF656 updater", e);
+            LOG.warning("Could not replace the cached BF656 updater; a later launch can retry", e);
         }
     }
 
-    /// Returns the cache path for an already validated hash.
-    Path path(String hash) {
-        return directory.resolve(hash).resolve(CORE_FILENAME);
+    /// Reuses the cached bytes when they match the current server's verified release.
+    private @Nullable Candidate stageCached(Release release, Path workingJar) {
+        if (!Files.isRegularFile(remoteArchive)) {
+            return null;
+        }
+        try (ZipFile archive = new ZipFile(remoteArchive.toFile())) {
+            if (!stageArchiveJar(archive, release, workingJar)) {
+                return null;
+            }
+            @Nullable ZipEntry manifest = archive.getEntry(MANIFEST_ENTRY);
+            if (manifest != null && manifest.getSize() <= ServerClient.MAX_MANIFEST_BYTES) {
+                try (InputStream input = archive.getInputStream(manifest)) {
+                    if (release.envelope().equals(readEnvelope(input))) {
+                        return new Candidate(release.hash(), null);
+                    }
+                }
+            }
+            return new Candidate(release.hash(), release.envelope());
+        } catch (IOException e) {
+            LOG.warning("Could not read the cached BF656 updater", e);
+            return null;
+        }
     }
 
-    /// Locates the same layout when the launcher only needs its bundled core.
-    static Path corePath(Path dependencies, String hash) {
-        return cacheDirectory(dependencies).resolve(hash).resolve(CORE_FILENAME);
+    /// Takes a bounded private copy before authenticating the cached executable bytes.
+    private static boolean stageArchiveJar(ZipFile archive, Release release, Path workingJar) throws IOException {
+        @Nullable ZipEntry jar = archive.getEntry(CORE_FILENAME);
+        if (jar == null || jar.getSize() != release.size()) {
+            return false;
+        }
+        try (InputStream input = archive.getInputStream(jar); OutputStream output = Files.newOutputStream(workingJar)) {
+            byte[] buffer = new byte[8192];
+            long remaining = release.size();
+            while (remaining > 0) {
+                int read = input.readNBytes(buffer, 0, (int) Math.min(buffer.length, remaining));
+                if (read == 0) {
+                    return false;
+                }
+                output.write(buffer, 0, read);
+                remaining -= read;
+            }
+            if (input.read() != -1) {
+                return false;
+            }
+        }
+        return verifyStaged(workingJar, release);
     }
 
-    /// Locates the cache relative to HMCL's dependencies directory.
-    private static Path cacheDirectory(Path dependencies) {
+    /// Reuses an older download without changing files still usable by an earlier launcher.
+    private boolean stageLegacy(Release release, Path workingJar) {
+        Path jar = legacyDirectory.resolve(release.hash()).resolve(CORE_FILENAME);
+        try {
+            if (Files.isRegularFile(jar) && Files.size(jar) == release.size()) {
+                Files.copy(jar, workingJar, StandardCopyOption.REPLACE_EXISTING);
+                return verifyStaged(workingJar, release);
+            }
+        } catch (IOException e) {
+            LOG.warning("Could not reuse a legacy BF656 updater download", e);
+        }
+        return false;
+    }
+
+    /// Locates the shared updater cache relative to HMCL's dependencies directory.
+    static Path cacheDirectory(Path dependencies) {
         return dependencies.toAbsolutePath().resolve("universal/instance-updater");
     }
 
@@ -201,34 +307,14 @@ final class BF656UpdaterCoreCache {
         return new Release(hash, size, envelope);
     }
 
-    /// Reuses the hash-addressed JAR or stages it with the same size and digest checks as the old updater.
-    private void stage(ServerClient client, AgentArtifact artifact, Release release) throws IOException {
-        Path target = path(release.hash());
-        if (!matches(target, release)) {
-            Path parent = target.getParent();
-            Files.createDirectories(parent);
-            Path temporary = Files.createTempFile(parent, "core-", ".jar");
-            try {
-                client.downloadWithFallback(artifact.getPath(), temporary.toFile(), release.size(), release.hash());
-                try {
-                    replace(temporary, target);
-                } catch (IOException e) {
-                    // Another instance may already have installed and opened this verified JAR.
-                    if (!matches(target, release)) {
-                        throw e;
-                    }
-                }
-            } finally {
-                Files.deleteIfExists(temporary);
-            }
+    /// Recognizes a private copy using the signed size, digest and required startup protocol.
+    private static boolean verifyStaged(Path path, Release release) throws IOException {
+        if (Files.size(path) != release.size()
+                || !release.hash().equals(DigestUtils.digestToString("SHA-256", path))) {
+            return false;
         }
-        verifyProtocol(target);
-    }
-
-    /// Recognizes a cached copy using both the signed size and the signed digest.
-    private static boolean matches(Path path, Release release) throws IOException {
-        return Files.isRegularFile(path) && Files.size(path) == release.size()
-                && release.hash().equals(DigestUtils.digestToString("SHA-256", path));
+        verifyProtocol(path);
+        return true;
     }
 
     /// Prevents older standalone cores from being run as candidates and then retried after doing work.
@@ -239,15 +325,6 @@ final class BF656UpdaterCoreCache {
                     manifest.getMainAttributes().getValue(StandaloneLaunchProtocol.MANIFEST_ATTRIBUTE))) {
                 throw new IOException("BF656 updater core does not support the managed startup protocol");
             }
-        }
-    }
-
-    /// Publishes a complete file in the same directory as its temporary copy.
-    private static void replace(Path temporary, Path target) throws IOException {
-        try {
-            Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (AtomicMoveNotSupportedException e) {
-            Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
         }
     }
 
