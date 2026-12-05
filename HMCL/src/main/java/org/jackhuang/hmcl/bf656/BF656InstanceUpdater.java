@@ -56,7 +56,7 @@ public final class BF656InstanceUpdater {
     /// The bundled standalone core, with source provenance recorded inside the JAR.
     private static final String CORE_RESOURCE = "/assets/bf656/instance-updater/UpdateAgent_core.jar";
 
-    /// The SHA-256 of the bundled core, used both for verification and as its cache directory name.
+    /// The SHA-256 of the bundled core, used to verify it and recognize identical remote releases.
     private static final String CORE_HASH = "a1b71032cefaaa2abdaebf2ce8b27db8b28b7eed97b399e46febc4c770b8dbb7";
 
     /// Time allowed for unattended initialization before trying another core.
@@ -82,6 +82,11 @@ public final class BF656InstanceUpdater {
     private BF656InstanceUpdater() {
     }
 
+    /// Cleans the old shared cache off the JavaFX thread at launcher startup.
+    public static void scheduleLegacyCacheCleanup() {
+        Schedulers.io().execute(() -> BF656LegacyUpdaterCache.cleanSharedCache(Metadata.DEPENDENCIES_DIRECTORY));
+    }
+
     /// Checks a user's request to enable the updater before the instance preference changes.
     public static boolean canEnable(HMCLGameInstance instance) {
         return requireConfiguration(configurationOf(gameDirectoryOf(instance)), MessageType.WARNING);
@@ -90,13 +95,14 @@ public final class BF656InstanceUpdater {
     /// Checks the configuration and legacy JVM arguments on JavaFX before handing off the optional update stage.
     public static void beforeLaunch(HMCLGameInstance instance, Consumer<@Nullable LaunchUpdate> continuation) {
         FXUtils.checkFxUserThread();
+        Path gameDirectory = gameDirectoryOf(instance);
         @Nullable GameSettings.Instance settings = instance.getSettings();
         if (settings == null || !Boolean.TRUE.equals(settings.useInstanceUpdaterProperty().getValue())) {
+            Schedulers.io().execute(() -> BF656LegacyUpdaterCache.cleanGameState(gameDirectory));
             continuation.accept(null);
             return;
         }
 
-        Path gameDirectory = gameDirectoryOf(instance);
         if (!requireConfiguration(configurationOf(gameDirectory), MessageType.ERROR)) {
             return;
         }
@@ -165,7 +171,7 @@ public final class BF656InstanceUpdater {
                     () -> authorizeStart(disableLauncherCancellation));
             return Task.supplyAsync(Schedulers.io(), () -> {
                 try {
-                    return synchronize(gameDirectory, Metadata.DEPENDENCIES_DIRECTORY, launcherJava(), control);
+                    return synchronize(gameDirectory, instance.getInstanceRoot(), launcherJava(), control);
                 } catch (CancellationException cancelled) {
                     throw cancelled;
                 } catch (IOException | RuntimeException failure) {
@@ -277,80 +283,78 @@ public final class BF656InstanceUpdater {
                 .map(server -> server.trim().replaceFirst("/+$", "")).filter(server -> !server.isEmpty()).toList();
     }
 
-    /// Tries the published core, the last ready cached core, then the bundled core as needed.
-    static Result synchronize(Path gameDirectory, Path dependencies, Path javaExecutable)
+    /// Tries the published core, the last successful remote core, then the bundled core as needed.
+    static Result synchronize(Path gameDirectory, Path instanceRoot, Path javaExecutable)
             throws IOException, InterruptedException {
-        return synchronize(gameDirectory, dependencies, javaExecutable,
+        return synchronize(gameDirectory, instanceRoot, javaExecutable,
                 new StartupControl(STARTUP_TIMEOUT, () -> false, () -> {}));
     }
 
-    /// Runs the verified release and fallback sequence using this launch's startup controls.
-    static Result synchronize(Path gameDirectory, Path dependencies, Path javaExecutable, StartupControl control)
+    /// Keeps the cache transaction exclusive from preparation through process exit and any promotion.
+    static Result synchronize(Path gameDirectory, Path instanceRoot, Path javaExecutable, StartupControl control)
             throws IOException, InterruptedException {
         control.checkpoint();
-        Path configuration = configurationOf(gameDirectory);
+        Path configuration = configurationOf(gameDirectory.toAbsolutePath());
         @Unmodifiable List<String> servers = configuredServers(configuration);
         if (servers.isEmpty()) {
             return Result.UNCONFIGURED;
         }
 
-        Files.createDirectories(gameDirectory);
-        AgentConfig config = AgentConfig.loadStandalone(configuration, gameDirectory);
-        BF656UpdaterCoreCache cache = new BF656UpdaterCoreCache(dependencies, configuration, gameDirectory, config);
-        @Nullable BF656UpdaterCoreCache.Release published =
-                cache.published(servers, CORE_HASH, control::checkpoint, control.cancelled());
-        control.checkpoint();
-        if (published != null) {
-            if (published.hash().equals(CORE_HASH)) {
-                Result result = runBundledCore(dependencies, configuration, gameDirectory, javaExecutable, control);
-                if (result == Result.ALLOWED) {
-                    cache.markReady(published);
+        Path realGameDirectory = gameDirectory.toRealPath();
+        BF656LegacyUpdaterCache.cleanGameState(realGameDirectory);
+        Path directory = Files.createDirectories(BF656UpdaterCoreCache.directoryFor(instanceRoot));
+        AgentConfig config = AgentConfig.loadStandalone(configuration, realGameDirectory);
+        BF656UpdaterCoreCache cache = new BF656UpdaterCoreCache(directory, realGameDirectory, config);
+        try (BF656UpdaterCacheSession session = BF656UpdaterCacheSession.open(directory, realGameDirectory)) {
+            session.cleanInterruptedFiles(realGameDirectory);
+            Path bundled = prepareCore(directory);
+            @Nullable BF656UpdaterCoreCache.Candidate published;
+            Path workingJar = Files.createTempFile(directory, "updater-", ".jar");
+            try {
+                published = cache.stagePublished(servers, CORE_HASH, workingJar, control::checkpoint,
+                        control.cancelled());
+                control.checkpoint();
+                if (published != null) {
+                    boolean useBundled = published.hash().equals(CORE_HASH);
+                    Path core = useBundled ? bundled : workingJar;
+                    @Nullable Result result = runCore(core, configuration, realGameDirectory, javaExecutable,
+                            session, control, true, () -> cache.remember(published, core));
+                    if (result != null) {
+                        return result;
+                    }
+                    LOG.warning("BF656 instance updater did not initialize: " + published.hash());
                 }
-                return result;
+            } finally {
+                session.discardIfFinished(workingJar);
             }
-            @Nullable Result result = runManagedCore(cache, published, configuration, gameDirectory, javaExecutable, control);
-            if (result != null) {
-                return result;
-            }
-        }
 
-        @Nullable BF656UpdaterCoreCache.Release stable = cache.lastReady(CORE_HASH);
-        if (stable != null && !stable.hash().equals(CORE_HASH)
-                && (published == null || !stable.hash().equals(published.hash()))) {
-            @Nullable Result result = runCore(cache.path(stable.hash()), configuration, gameDirectory,
-                    javaExecutable, control, () -> {});
-            if (result != null) {
-                return result;
+            control.checkpoint();
+            Path fallbackJar = Files.createTempFile(directory, "updater-", ".jar");
+            try {
+                @Nullable BF656UpdaterCoreCache.Candidate stable =
+                        cache.stageFallback(CORE_HASH, published, fallbackJar, control.cancelled());
+                if (stable != null) {
+                    @Nullable Result result = runCore(fallbackJar, configuration, realGameDirectory, javaExecutable,
+                            session, control, true, () -> cache.remember(stable, fallbackJar));
+                    if (result != null) {
+                        return result;
+                    }
+                }
+            } finally {
+                session.discardIfFinished(fallbackJar);
             }
+            if (published != null && published.hash().equals(CORE_HASH)) {
+                return Result.FAILED;
+            }
+            return Objects.requireNonNull(runCore(bundled, configuration, realGameDirectory, javaExecutable,
+                    session, control, false, () -> {}));
         }
-        return runBundledCore(dependencies, configuration, gameDirectory, javaExecutable, control);
     }
 
-    /// Runs the bundled fallback using the standalone exit-code contract.
-    private static Result runBundledCore(Path dependencies, Path configuration, Path gameDirectory,
-                                         Path javaExecutable, StartupControl control)
-            throws IOException, InterruptedException {
-        control.checkpoint();
-        Path core = prepareCore(dependencies);
-        return Objects.requireNonNull(runCore(core, configuration, gameDirectory, javaExecutable, control, null));
-    }
-
-    /// A managed core permits fallback only if it exits before announcing readiness or fails to spawn.
-    private static @Nullable Result runManagedCore(BF656UpdaterCoreCache cache, BF656UpdaterCoreCache.Release release,
-                                                   Path configuration, Path gameDirectory, Path javaExecutable,
-                                                   StartupControl control)
-            throws IOException, InterruptedException {
-        @Nullable Result result = runCore(cache.path(release.hash()), configuration, gameDirectory, javaExecutable,
-                control, () -> cache.markReady(release));
-        if (result == null) {
-            LOG.warning("BF656 instance updater did not initialize: " + release.hash());
-        }
-        return result;
-    }
-
-    /// Supervises initialization separately from synchronization, which the updater owns.
+    /// Allows fallback only before sending START and reports success only after exit code zero.
     private static @Nullable Result runCore(Path core, Path configuration, Path gameDirectory, Path javaExecutable,
-                                            StartupControl control, @Nullable Runnable onReady)
+                                            BF656UpdaterCacheSession session, StartupControl control,
+                                            boolean allowFallback, Runnable onSuccess)
             throws IOException, InterruptedException {
         control.checkpoint();
         ProcessBuilder command = new ProcessBuilder(javaExecutable.toString(),
@@ -360,9 +364,10 @@ public final class BF656InstanceUpdater {
                 .redirectErrorStream(true);
         Process process;
         try {
+            session.beforeSpawn(core);
             process = command.start();
         } catch (IOException e) {
-            if (onReady == null) {
+            if (!allowFallback) {
                 throw e;
             }
             LOG.warning("Could not start the BF656 instance updater", e);
@@ -370,7 +375,10 @@ public final class BF656InstanceUpdater {
         }
 
         boolean startAttempted = false;
+        boolean startSent = false;
+        boolean exitHandled = false;
         try {
+            session.recordProcess(core, process.toHandle());
             BlockingQueue<StartupSignal> signals = new LinkedBlockingQueue<>(16);
             readCoreOutput(process, signals);
             process.onExit().thenRun(() -> signals.offer(StartupSignal.ENDED));
@@ -379,7 +387,7 @@ public final class BF656InstanceUpdater {
                 if (!process.isAlive() && resultForExitCode(process.exitValue()) == Result.CANCELLED) {
                     return Result.CANCELLED;
                 }
-                return onReady == null ? Result.FAILED : null;
+                return allowFallback ? null : Result.FAILED;
             }
             control.checkpoint();
             control.authorize().run();
@@ -390,17 +398,20 @@ public final class BF656InstanceUpdater {
             try (OutputStream commands = process.getOutputStream()) {
                 commands.write((StandaloneLaunchProtocol.START + "\n").getBytes(StandardCharsets.UTF_8));
                 commands.flush();
+                startSent = true;
             } catch (IOException error) {
-                if (resultForExitCode(process.waitFor()) == Result.CANCELLED) {
+                int exitCode = process.waitFor();
+                exitHandled = true;
+                if (resultForExitCode(exitCode) == Result.CANCELLED) {
                     return Result.CANCELLED;
                 }
                 throw error;
             }
-            if (onReady != null) {
-                onReady.run();
-            }
-
             int exitCode = process.waitFor();
+            exitHandled = true;
+            if (exitCode == 0) {
+                onSuccess.run();
+            }
             Result result = resultForExitCode(exitCode);
             if (result == Result.FAILED) {
                 LOG.warning("BF656 instance updater exited with code " + exitCode);
@@ -408,7 +419,15 @@ public final class BF656InstanceUpdater {
             return result;
         } finally {
             if (!startAttempted) {
-                stopUnstartedCore(process);
+                try {
+                    stopUnstartedCore(process);
+                } finally {
+                    if (process.isAlive()) {
+                        session.finishOnExit(process, core, null);
+                    }
+                }
+            } else if (!exitHandled) {
+                session.finishOnExit(process, core, startSent ? onSuccess : null);
             }
         }
     }
@@ -513,9 +532,9 @@ public final class BF656InstanceUpdater {
         };
     }
 
-    /// Reuses the pinned core or privately extracts and verifies a replacement before making it available.
-    static Path prepareCore(Path dependencies) throws IOException {
-        Path target = BF656UpdaterCoreCache.corePath(dependencies, CORE_HASH);
+    /// Reuses or replaces the bundled JAR in this instance's launcher cache, under the cache lock.
+    static Path prepareCore(Path directory) throws IOException {
+        Path target = directory.resolve("bundled/UpdateAgent_core.jar");
         Path cache = target.getParent();
         if (matchesCore(target)) {
             return target;
@@ -530,7 +549,11 @@ public final class BF656InstanceUpdater {
             if (!matchesCore(temporary)) {
                 throw new IOException("SHA-256 mismatch for bundled BF656 updater core");
             }
-            replaceCore(temporary, target);
+            try {
+                Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
+            }
             return target;
         } finally {
             Files.deleteIfExists(temporary);
@@ -540,21 +563,6 @@ public final class BF656InstanceUpdater {
     /// Verifies the shipped core before passing it to a child process.
     private static boolean matchesCore(Path path) throws IOException {
         return Files.isRegularFile(path) && CORE_HASH.equals(DigestUtils.digestToString("SHA-256", path));
-    }
-
-    /// Installs the verified file; another launcher may have installed the same core in the meantime.
-    private static void replaceCore(Path source, Path target) throws IOException {
-        try {
-            try {
-                Files.move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
-            }
-        } catch (IOException e) {
-            if (!matchesCore(target)) {
-                throw e;
-            }
-        }
     }
 
     /// Gets the Java executable for BF656 itself, independently of the selected game's Java.

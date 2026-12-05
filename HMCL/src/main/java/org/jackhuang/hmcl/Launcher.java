@@ -19,6 +19,7 @@ import javafx.scene.control.ButtonType;
 import javafx.stage.Screen;
 import javafx.stage.Stage;
 import javafx.util.Duration;
+import org.jackhuang.hmcl.bf656.BF656InstanceUpdater;
 import org.jackhuang.hmcl.game.HMCLCacheRepository;
 import org.jackhuang.hmcl.setting.*;
 import org.jackhuang.hmcl.task.AsyncTaskExecutor;
@@ -152,6 +153,7 @@ public final class Launcher extends Application {
         GameDirectoryManager.init();
         AuthlibInjectorServers.init();
         AnimationUtils.init();
+        BF656InstanceUpdater.scheduleLegacyCacheCleanup();
 
         CacheRepository.setInstance(HMCLCacheRepository.REPOSITORY);
         HMCLCacheRepository.REPOSITORY.directoryProperty().bind(Bindings.createStringBinding(() -> {
