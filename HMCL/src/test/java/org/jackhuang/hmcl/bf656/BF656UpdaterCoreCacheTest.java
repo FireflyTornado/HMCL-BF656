@@ -35,6 +35,9 @@ import java.util.List;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -49,9 +52,11 @@ import java.util.zip.ZipOutputStream;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /// Exercises the signed release and fallback flow using the existing HTTP routes and real Java subprocesses.
@@ -342,6 +347,108 @@ class BF656UpdaterCoreCacheTest {
         }
     }
 
+    /// Interrupts the launcher after START while the child is running and commits only on its later success.
+    @Test
+    void interruptedLaunchHandsOffTheCacheUntilTheCoreExits(@TempDir Path directory) throws Exception {
+        KeyPair publisher = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        byte @Unmodifiable [] jar = core(directory, "working", Startup.HOLD_AFTER_START, 0,
+                StandaloneLaunchProtocol.VERSION);
+        byte @Unmodifiable [] envelope = signed(publisher, jar, true);
+        Path game = Files.createDirectory(directory.resolve("game"));
+        Path launcherHome = directory.resolve(".hmcl");
+        Path cache = BF656UpdaterCoreCache.directoryFor(launcherHome, game.toRealPath());
+        Path pidFile = game.resolve("working.pid");
+        Path finish = game.resolve("finish-sync");
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v3/manifest", exchange -> respond(exchange, 200, envelope));
+        server.createContext("/api/agent", exchange -> respond(exchange, 200, jar));
+        Files.writeString(game.resolve("mc-update.properties"),
+                "server=http://127.0.0.1:" + server.getAddress().getPort() + "\n"
+                        + "manifest-public-key=" + Base64.getEncoder().encodeToString(publisher.getPublic().getEncoded())
+                        + "\nmanifest-key-id=" + keyId(publisher) + "\n");
+        FutureTask<BF656InstanceUpdater.Result> launch = new FutureTask<>(() -> synchronize(game, launcherHome));
+        Thread worker = new Thread(launch, "interrupted-updater-test");
+        server.start();
+        worker.start();
+        try {
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
+                while (!Files.isRegularFile(pidFile)) {
+                    Thread.sleep(20);
+                }
+            });
+            worker.interrupt();
+            ExecutionException failure = assertThrows(ExecutionException.class, () -> launch.get(3, TimeUnit.SECONDS));
+            assertInstanceOf(InterruptedException.class, failure.getCause());
+            assertTrue(coreIsAlive(pidFile));
+            Path workingJar;
+            try (var files = Files.newDirectoryStream(cache, "updater-*.jar")) {
+                workingJar = files.iterator().next();
+            }
+            Path record = workingJar.resolveSibling(workingJar.getFileName() + ".process");
+            assertTrue(Files.exists(record));
+            assertFalse(Files.exists(cache.resolve("remote.zip")));
+            IOException busy = assertThrows(IOException.class, () -> synchronize(game, launcherHome));
+            assertTrue(busy.getMessage().startsWith("An update is already running"));
+
+            Files.createFile(finish);
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
+                while (true) {
+                    try (BF656UpdaterCacheSession session = BF656UpdaterCacheSession.open(cache, game.toRealPath())) {
+                        assertFalse(Files.exists(workingJar));
+                        assertFalse(Files.exists(record));
+                        break;
+                    } catch (IOException busyDuringCleanup) {
+                        assertTrue(busyDuringCleanup.getMessage().startsWith("An update is already running"));
+                        Thread.sleep(20);
+                    }
+                }
+            });
+            assertFalse(coreIsAlive(pidFile));
+            assertCachedJar(cache.resolve("remote.zip"), jar);
+        } finally {
+            if (Files.notExists(finish)) {
+                Files.createFile(finish);
+            }
+            worker.join(5_000);
+            server.stop(0);
+        }
+    }
+
+    /// Removes interrupted writes and expired process records while retaining live or uncertain working copies.
+    @Test
+    void cleansInterruptedFilesWithoutRemovingAnActiveCore(@TempDir Path directory) throws IOException {
+        Path game = Files.createDirectory(directory.resolve("game"));
+        Path cache = Files.createDirectory(directory.resolve("cache"));
+        Path active = Files.createFile(cache.resolve("updater-1.jar"));
+        Path reusedPid = Files.createFile(cache.resolve("updater-2.jar"));
+        Path stale = Files.createFile(cache.resolve("updater-3.jar"));
+        Path pending = Files.createFile(cache.resolve("updater-4.jar"));
+        Path orphanRecord = Files.createFile(cache.resolve("updater-5.jar.process"));
+        Path stagedArchive = Files.createFile(cache.resolve("remote-6.tmp"));
+        Path archive = Files.createFile(cache.resolve("remote.zip"));
+        Path bundled = Files.createDirectory(cache.resolve("bundled"));
+        Path stagedBundled = Files.createFile(bundled.resolve("updater-7.jar"));
+        Path pinned = Files.createFile(bundled.resolve("UpdateAgent_core.jar"));
+        ProcessHandle current = ProcessHandle.current();
+        Path reusedRecord = Files.writeString(cache.resolve("updater-2.jar.process"), current.pid() + "\n" + Instant.EPOCH);
+        try (BF656UpdaterCacheSession session = BF656UpdaterCacheSession.open(cache, game)) {
+            session.beforeSpawn(active);
+            session.recordProcess(active, current);
+            session.beforeSpawn(pending);
+            session.cleanInterruptedFiles(game);
+            assertTrue(Files.exists(active));
+            assertTrue(Files.exists(pending));
+            assertTrue(Files.exists(archive));
+            assertTrue(Files.exists(pinned));
+            assertFalse(Files.exists(reusedPid));
+            assertFalse(Files.exists(reusedRecord));
+            assertFalse(Files.exists(stale));
+            assertFalse(Files.exists(orphanRecord));
+            assertFalse(Files.exists(stagedArchive));
+            assertFalse(Files.exists(stagedBundled));
+        }
+    }
+
     /// Gives the client a body larger than its limit using repeated small chunks.
     private static void oversizedBody(HttpExchange exchange, int size, byte[] chunk) throws IOException {
         try (exchange) {
@@ -423,9 +530,11 @@ class BF656UpdaterCoreCacheTest {
         return "ed25519-" + DigestUtils.digestToString("SHA-256", pair.getPublic().getEncoded()).substring(0, 16);
     }
 
-    /// Behavior of a test core before it is allowed to synchronize.
+    /// Behavior of a test core during initialization and synchronization.
     private enum Startup {
-        READY, EXIT, STALL, PROMPT
+        READY, EXIT, STALL, PROMPT,
+        /// Keeps the child alive after START until the test releases it.
+        HOLD_AFTER_START
     }
 
     /// Packages a tiny subprocess fixture with configurable startup and sync outcomes.
@@ -483,7 +592,7 @@ class BF656UpdaterCoreCacheTest {
                 Thread.sleep(3_500);
                 System.out.println(StandaloneLaunchProtocol.PLAYER_RESPONDED);
             }
-            if ("READY".equals(startup) || "PROMPT".equals(startup)) {
+            if ("READY".equals(startup) || "PROMPT".equals(startup) || "HOLD_AFTER_START".equals(startup)) {
                 System.out.println(StandaloneLaunchProtocol.READY);
                 BufferedReader commands = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
                 if (!StandaloneLaunchProtocol.START.equals(commands.readLine())) {
@@ -491,6 +600,13 @@ class BF656UpdaterCoreCacheTest {
                 }
                 Files.writeString(Path.of("syncs.txt"), properties.getProperty("label") + "\n",
                         StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+                if ("HOLD_AFTER_START".equals(startup)) {
+                    Files.writeString(Path.of("working.pid"), Long.toString(ProcessHandle.current().pid()));
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+                    while (!Files.exists(Path.of("finish-sync")) && System.nanoTime() < deadline) {
+                        Thread.sleep(20);
+                    }
+                }
             }
             System.exit(Integer.parseInt(properties.getProperty("exit")));
         }

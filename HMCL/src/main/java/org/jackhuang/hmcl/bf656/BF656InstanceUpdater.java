@@ -24,14 +24,11 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.channels.FileChannel;
-import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
@@ -67,9 +64,6 @@ public final class BF656InstanceUpdater {
 
     /// How often the startup monitor checks for cancellation while waiting for a process message.
     private static final long STARTUP_POLL_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
-
-    /// Maximum time to retry deleting an executable that Windows still has open after process exit.
-    private static final Duration WORKING_JAR_CLEANUP_TIMEOUT = Duration.ofSeconds(1);
 
     /// The launch decision produced by the standalone updater.
     @NotNullByDefault
@@ -311,9 +305,8 @@ public final class BF656InstanceUpdater {
         Path directory = Files.createDirectories(BF656UpdaterCoreCache.directoryFor(launcherHome, realGameDirectory));
         AgentConfig config = AgentConfig.loadStandalone(configuration, realGameDirectory);
         BF656UpdaterCoreCache cache = new BF656UpdaterCoreCache(directory, realGameDirectory, config);
-        try (FileChannel channel = FileChannel.open(directory.resolve("cache.lock"),
-                StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             FileLock lock = BF656UpdaterCoreCache.acquireLock(channel, realGameDirectory)) {
+        try (BF656UpdaterCacheSession session = BF656UpdaterCacheSession.open(directory, realGameDirectory)) {
+            session.cleanInterruptedFiles(realGameDirectory);
             Path bundled = prepareCore(directory);
             @Nullable BF656UpdaterCoreCache.Candidate published;
             Path workingJar = Files.createTempFile(directory, "updater-", ".jar");
@@ -325,14 +318,14 @@ public final class BF656InstanceUpdater {
                     boolean useBundled = published.hash().equals(CORE_HASH);
                     Path core = useBundled ? bundled : workingJar;
                     @Nullable Result result = runCore(core, configuration, realGameDirectory, javaExecutable,
-                            control, true, () -> cache.remember(published, core));
+                            session, control, true, () -> cache.remember(published, core));
                     if (result != null) {
                         return result;
                     }
                     LOG.warning("BF656 instance updater did not initialize: " + published.hash());
                 }
             } finally {
-                discardWorkingJar(workingJar);
+                session.discardIfFinished(workingJar);
             }
 
             control.checkpoint();
@@ -342,47 +335,26 @@ public final class BF656InstanceUpdater {
                         cache.stageFallback(CORE_HASH, published, fallbackJar, control.cancelled());
                 if (stable != null) {
                     @Nullable Result result = runCore(fallbackJar, configuration, realGameDirectory, javaExecutable,
-                            control, true, () -> cache.remember(stable, fallbackJar));
+                            session, control, true, () -> cache.remember(stable, fallbackJar));
                     if (result != null) {
                         return result;
                     }
                 }
             } finally {
-                discardWorkingJar(fallbackJar);
+                session.discardIfFinished(fallbackJar);
             }
             if (published != null && published.hash().equals(CORE_HASH)) {
                 return Result.FAILED;
             }
             return Objects.requireNonNull(runCore(bundled, configuration, realGameDirectory, javaExecutable,
-                    control, false, () -> {}));
-        }
-    }
-
-    /// Retries transient file sharing errors without changing the launch or cancellation result.
-    private static void discardWorkingJar(Path jar) {
-        long deadline = System.nanoTime() + WORKING_JAR_CLEANUP_TIMEOUT.toNanos();
-        while (true) {
-            try {
-                Files.deleteIfExists(jar);
-                return;
-            } catch (IOException e) {
-                if (deadline - System.nanoTime() <= 0 || Thread.currentThread().isInterrupted()) {
-                    jar.toFile().deleteOnExit();
-                    LOG.warning("Could not delete the temporary BF656 updater immediately", e);
-                    return;
-                }
-            }
-            try {
-                Thread.sleep(50);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
+                    session, control, false, () -> {}));
         }
     }
 
     /// Allows fallback only before sending START and reports success only after exit code zero.
     private static @Nullable Result runCore(Path core, Path configuration, Path gameDirectory, Path javaExecutable,
-                                            StartupControl control, boolean allowFallback, Runnable onSuccess)
+                                            BF656UpdaterCacheSession session, StartupControl control,
+                                            boolean allowFallback, Runnable onSuccess)
             throws IOException, InterruptedException {
         control.checkpoint();
         ProcessBuilder command = new ProcessBuilder(javaExecutable.toString(),
@@ -392,6 +364,7 @@ public final class BF656InstanceUpdater {
                 .redirectErrorStream(true);
         Process process;
         try {
+            session.beforeSpawn(core);
             process = command.start();
         } catch (IOException e) {
             if (!allowFallback) {
@@ -402,7 +375,10 @@ public final class BF656InstanceUpdater {
         }
 
         boolean startAttempted = false;
+        boolean startSent = false;
+        boolean exitHandled = false;
         try {
+            session.recordProcess(core, process.toHandle());
             BlockingQueue<StartupSignal> signals = new LinkedBlockingQueue<>(16);
             readCoreOutput(process, signals);
             process.onExit().thenRun(() -> signals.offer(StartupSignal.ENDED));
@@ -422,13 +398,17 @@ public final class BF656InstanceUpdater {
             try (OutputStream commands = process.getOutputStream()) {
                 commands.write((StandaloneLaunchProtocol.START + "\n").getBytes(StandardCharsets.UTF_8));
                 commands.flush();
+                startSent = true;
             } catch (IOException error) {
-                if (resultForExitCode(process.waitFor()) == Result.CANCELLED) {
+                int exitCode = process.waitFor();
+                exitHandled = true;
+                if (resultForExitCode(exitCode) == Result.CANCELLED) {
                     return Result.CANCELLED;
                 }
                 throw error;
             }
             int exitCode = process.waitFor();
+            exitHandled = true;
             if (exitCode == 0) {
                 onSuccess.run();
             }
@@ -439,10 +419,15 @@ public final class BF656InstanceUpdater {
             return result;
         } finally {
             if (!startAttempted) {
-                stopUnstartedCore(process);
-            } else if (process.isAlive()) {
-                // The child still owns synchronization and may be using the working JAR.
-                process.onExit().join();
+                try {
+                    stopUnstartedCore(process);
+                } finally {
+                    if (process.isAlive()) {
+                        session.finishOnExit(process, core, null);
+                    }
+                }
+            } else if (!exitHandled) {
+                session.finishOnExit(process, core, startSent ? onSuccess : null);
             }
         }
     }
