@@ -62,16 +62,18 @@ class BF656UpdaterCoreCacheTest {
         String keyId = keyId(publisher);
         core(directory, "bundled", Startup.READY, 0, StandaloneLaunchProtocol.VERSION);
         Path bundled = directory.resolve("bundled.jar");
-        byte[] stable = core(directory, "stable", Startup.READY, 0, StandaloneLaunchProtocol.VERSION);
-        byte[] failsToStart = core(directory, "startup-failed", Startup.EXIT, 1, StandaloneLaunchProtocol.VERSION);
-        byte[] failsAfterReady = core(directory, "sync-failed", Startup.READY, 1, StandaloneLaunchProtocol.VERSION);
-        byte[] legacy = core(directory, "legacy", Startup.EXIT, 0, "1");
+        byte @Unmodifiable [] stable = core(directory, "stable", Startup.READY, 0, StandaloneLaunchProtocol.VERSION);
+        byte @Unmodifiable [] failsToStart =
+                core(directory, "startup-failed", Startup.EXIT, 1, StandaloneLaunchProtocol.VERSION);
+        byte @Unmodifiable [] failsAfterReady =
+                core(directory, "sync-failed", Startup.READY, 1, StandaloneLaunchProtocol.VERSION);
+        byte @Unmodifiable [] legacy = core(directory, "legacy", Startup.EXIT, 0, "1");
         Path dependencies = directory.resolve("dependencies");
         Path cache = BF656UpdaterCoreCache.cacheDirectory(dependencies).resolve("remote-core.zip");
         Path game = Files.createDirectory(directory.resolve("game"));
         Path config = game.resolve("mc-update.properties");
-        AtomicReference<byte[]> envelope = new AtomicReference<>(signed(publisher, stable, true));
-        AtomicReference<byte[]> jar = new AtomicReference<>(stable);
+        AtomicReference<byte @Unmodifiable []> envelope = new AtomicReference<>(signed(publisher, stable, true));
+        AtomicReference<byte @Unmodifiable []> jar = new AtomicReference<>(stable);
         AtomicInteger agentRequests = new AtomicInteger();
         AtomicInteger keyRequests = new AtomicInteger();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -172,8 +174,8 @@ class BF656UpdaterCoreCacheTest {
         Path game = Files.createDirectory(directory.resolve("game"));
         Path dependencies = directory.resolve("dependencies");
         Path cache = BF656UpdaterCoreCache.cacheDirectory(dependencies).resolve("remote-core.zip");
-        AtomicReference<byte[]> envelope = new AtomicReference<>(signed(publisher, oldCore, true));
-        AtomicReference<byte[]> artifact = new AtomicReference<>(oldCore);
+        AtomicReference<byte @Unmodifiable []> envelope = new AtomicReference<>(signed(publisher, oldCore, true));
+        AtomicReference<byte @Unmodifiable []> artifact = new AtomicReference<>(oldCore);
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/api/v3/manifest", exchange -> respond(exchange, 200, envelope.get()));
         server.createContext("/api/agent", exchange -> respond(exchange, 200, artifact.get()));
@@ -218,8 +220,8 @@ class BF656UpdaterCoreCacheTest {
         Path cache = BF656UpdaterCoreCache.cacheDirectory(dependencies).resolve("remote-core.zip");
         Path running = firstGame.resolve("running.txt");
         Path release = firstGame.resolve("finish");
-        AtomicReference<byte[]> envelope = new AtomicReference<>(signed(publisher, oldCore, true));
-        AtomicReference<byte[]> artifact = new AtomicReference<>(oldCore);
+        AtomicReference<byte @Unmodifiable []> envelope = new AtomicReference<>(signed(publisher, oldCore, true));
+        AtomicReference<byte @Unmodifiable []> artifact = new AtomicReference<>(oldCore);
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/api/v3/manifest", exchange -> respond(exchange, 200, envelope.get()));
         server.createContext("/api/agent", exchange -> respond(exchange, 200, artifact.get()));
@@ -266,7 +268,7 @@ class BF656UpdaterCoreCacheTest {
         String root = "http://127.0.0.1:" + server.getAddress().getPort();
         String manifest = "/api/v3/manifest";
         String key = "/api/v3/manifest-public-key";
-        byte[] ok = "{\n\"ok\":true\n}".getBytes(StandardCharsets.UTF_8);
+        byte @Unmodifiable [] ok = "{\n\"ok\":true\n}".getBytes(StandardCharsets.UTF_8);
         server.createContext("/bad" + manifest, exchange -> {
             oversized.incrementAndGet();
             oversizedBody(exchange, ServerClient.MAX_MANIFEST_BYTES + 1, new byte[8192]);
@@ -297,14 +299,14 @@ class BF656UpdaterCoreCacheTest {
         KeyPair publisher = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
         core(directory, "bundled", Startup.READY, 0, StandaloneLaunchProtocol.VERSION);
         Path bundled = directory.resolve("bundled.jar");
-        byte[] stable = core(directory, "stable", Startup.READY, 0, StandaloneLaunchProtocol.VERSION);
-        byte[] stalled = core(directory, "stalled", Startup.STALL, 1, StandaloneLaunchProtocol.VERSION);
-        byte[] waiting = core(directory, "waiting", Startup.PROMPT, 0, StandaloneLaunchProtocol.VERSION);
+        byte @Unmodifiable [] stable = core(directory, "stable", Startup.READY, 0, StandaloneLaunchProtocol.VERSION);
+        byte @Unmodifiable [] stalled = core(directory, "stalled", Startup.STALL, 1, StandaloneLaunchProtocol.VERSION);
+        byte @Unmodifiable [] waiting = core(directory, "waiting", Startup.PROMPT, 0, StandaloneLaunchProtocol.VERSION);
         Path game = Files.createDirectory(directory.resolve("game"));
         Path dependencies = directory.resolve("dependencies");
         Path pidFile = game.resolve("stalled.pid");
-        AtomicReference<byte[]> envelope = new AtomicReference<>(signed(publisher, stable, true));
-        AtomicReference<byte[]> artifact = new AtomicReference<>(stable);
+        AtomicReference<byte @Unmodifiable []> envelope = new AtomicReference<>(signed(publisher, stable, true));
+        AtomicReference<byte @Unmodifiable []> artifact = new AtomicReference<>(stable);
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/api/v3/manifest", exchange -> respond(exchange, 200, envelope.get()));
         server.createContext("/api/agent", exchange -> respond(exchange, 200, artifact.get()));
@@ -342,7 +344,7 @@ class BF656UpdaterCoreCacheTest {
     }
 
     /// Gives the client a body larger than its limit using repeated small chunks.
-    private static void oversizedBody(HttpExchange exchange, int size, byte[] chunk) throws IOException {
+    private static void oversizedBody(HttpExchange exchange, int size, byte @Unmodifiable [] chunk) throws IOException {
         try (exchange) {
             exchange.sendResponseHeaders(200, 0);
             OutputStream output = exchange.getResponseBody();
@@ -409,18 +411,19 @@ class BF656UpdaterCoreCacheTest {
     }
 
     /// Wraps the current fixture in the same envelope format as the publishing server.
-    private static byte[] signed(KeyPair pair, byte[] jar, boolean fresh) throws Exception {
+    private static byte @Unmodifiable [] signed(KeyPair pair, byte @Unmodifiable [] jar, boolean fresh) throws Exception {
         return signed(pair, jar, fresh, null);
     }
 
     /// Can sign an inconsistent inner hash to verify that the original verifier checks it.
-    private static byte[] signed(KeyPair pair, byte[] jar, boolean fresh, @Nullable String forcedHash) throws Exception {
+    private static byte @Unmodifiable [] signed(KeyPair pair, byte @Unmodifiable [] jar, boolean fresh,
+                                                @Nullable String forcedHash) throws Exception {
         long issued = Instant.now().getEpochSecond() - (fresh ? 10 : 500);
         String manifest = "{\"agent\":{\"hash\":\"" + DigestUtils.digestToString("SHA-256", jar)
                 + "\",\"path\":\"UpdateAgent.jar\",\"size\":" + jar.length + "}}";
         String manifestHash = forcedHash == null
                 ? DigestUtils.digestToString("SHA-256", manifest.getBytes(StandardCharsets.UTF_8)) : forcedHash;
-        byte[] payload = ("{\"format\":\"mc-update-manifest-v1\",\"issued_at\":" + issued
+        byte @Unmodifiable [] payload = ("{\"format\":\"mc-update-manifest-v1\",\"issued_at\":" + issued
                 + ",\"expires_at\":" + (issued + 300) + ",\"manifest_sha256\":\""
                 + manifestHash
                 + "\",\"manifest\":" + manifest + "}").getBytes(StandardCharsets.UTF_8);
@@ -448,7 +451,7 @@ class BF656UpdaterCoreCacheTest {
     }
 
     /// Packages a tiny subprocess fixture with configurable startup and sync outcomes.
-    private static byte[] core(Path directory, String label, Startup startup, int exit, String protocol)
+    private static byte @Unmodifiable [] core(Path directory, String label, Startup startup, int exit, String protocol)
             throws IOException {
         Path path = directory.resolve(label + ".jar");
         Manifest manifest = new Manifest();
@@ -471,7 +474,7 @@ class BF656UpdaterCoreCacheTest {
     }
 
     /// Serves one fixture body on the loopback server.
-    private static void respond(HttpExchange exchange, int status, byte[] bytes) throws IOException {
+    private static void respond(HttpExchange exchange, int status, byte @Unmodifiable [] bytes) throws IOException {
         try (exchange) {
             exchange.sendResponseHeaders(status, bytes.length);
             exchange.getResponseBody().write(bytes);
