@@ -88,6 +88,11 @@ public final class BF656InstanceUpdater {
     private BF656InstanceUpdater() {
     }
 
+    /// Cleans the old shared cache off the JavaFX thread at launcher startup.
+    public static void scheduleLegacyCacheCleanup() {
+        Schedulers.io().execute(() -> BF656LegacyUpdaterCache.cleanSharedCache(Metadata.DEPENDENCIES_DIRECTORY));
+    }
+
     /// Checks a user's request to enable the updater before the instance preference changes.
     public static boolean canEnable(HMCLGameInstance instance) {
         return requireConfiguration(configurationOf(gameDirectoryOf(instance)), MessageType.WARNING);
@@ -96,13 +101,14 @@ public final class BF656InstanceUpdater {
     /// Checks the configuration and legacy JVM arguments on JavaFX before handing off the optional update stage.
     public static void beforeLaunch(HMCLGameInstance instance, Consumer<@Nullable LaunchUpdate> continuation) {
         FXUtils.checkFxUserThread();
+        Path gameDirectory = gameDirectoryOf(instance);
         @Nullable GameSettings.Instance settings = instance.getSettings();
         if (settings == null || !Boolean.TRUE.equals(settings.useInstanceUpdaterProperty().getValue())) {
+            Schedulers.io().execute(() -> BF656LegacyUpdaterCache.cleanGameState(gameDirectory));
             continuation.accept(null);
             return;
         }
 
-        Path gameDirectory = gameDirectoryOf(instance);
         if (!requireConfiguration(configurationOf(gameDirectory), MessageType.ERROR)) {
             return;
         }
@@ -171,8 +177,7 @@ public final class BF656InstanceUpdater {
                     () -> authorizeStart(disableLauncherCancellation));
             return Task.supplyAsync(Schedulers.io(), () -> {
                 try {
-                    return synchronize(gameDirectory, Metadata.HMCL_LOCAL_HOME, Metadata.DEPENDENCIES_DIRECTORY,
-                            launcherJava(), control);
+                    return synchronize(gameDirectory, Metadata.HMCL_LOCAL_HOME, launcherJava(), control);
                 } catch (CancellationException cancelled) {
                     throw cancelled;
                 } catch (IOException | RuntimeException failure) {
@@ -285,15 +290,14 @@ public final class BF656InstanceUpdater {
     }
 
     /// Tries the published core, the last successful remote core, then the bundled core as needed.
-    static Result synchronize(Path gameDirectory, Path launcherHome, Path legacyDependencies, Path javaExecutable)
+    static Result synchronize(Path gameDirectory, Path launcherHome, Path javaExecutable)
             throws IOException, InterruptedException {
-        return synchronize(gameDirectory, launcherHome, legacyDependencies, javaExecutable,
+        return synchronize(gameDirectory, launcherHome, javaExecutable,
                 new StartupControl(STARTUP_TIMEOUT, () -> false, () -> {}));
     }
 
     /// Keeps the cache transaction exclusive from preparation through process exit and any promotion.
-    static Result synchronize(Path gameDirectory, Path launcherHome, Path legacyDependencies, Path javaExecutable,
-                              StartupControl control)
+    static Result synchronize(Path gameDirectory, Path launcherHome, Path javaExecutable, StartupControl control)
             throws IOException, InterruptedException {
         control.checkpoint();
         Path configuration = configurationOf(gameDirectory.toAbsolutePath());
@@ -303,9 +307,10 @@ public final class BF656InstanceUpdater {
         }
 
         Path realGameDirectory = gameDirectory.toRealPath();
+        BF656LegacyUpdaterCache.cleanGameState(realGameDirectory);
         Path directory = Files.createDirectories(BF656UpdaterCoreCache.directoryFor(launcherHome, realGameDirectory));
         AgentConfig config = AgentConfig.loadStandalone(configuration, realGameDirectory);
-        BF656UpdaterCoreCache cache = new BF656UpdaterCoreCache(directory, legacyDependencies, realGameDirectory, config);
+        BF656UpdaterCoreCache cache = new BF656UpdaterCoreCache(directory, realGameDirectory, config);
         try (FileChannel channel = FileChannel.open(directory.resolve("cache.lock"),
                 StandardOpenOption.CREATE, StandardOpenOption.WRITE);
              FileLock lock = BF656UpdaterCoreCache.acquireLock(channel, realGameDirectory)) {

@@ -165,20 +165,22 @@ class BF656UpdaterCoreCacheTest {
         assertFalse(Files.exists(game.resolve(".mc-update/instance-updater")));
     }
 
-    /// Migrates a signed legacy core offline and rejects an expired archive in a separate game directory.
+    /// Releases the bundled core offline and rejects both an old cache and an expired current archive.
     @Test
-    void migratesLegacyCoreIntoTheMatchingRunDirectory(@TempDir Path directory) throws Exception {
+    void fallsBackToTheBundledCoreWithoutReusingLegacyFiles(@TempDir Path directory) throws Exception {
         KeyPair publisher = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
         byte @Unmodifiable [] jar = core(directory, "legacy-cached", Startup.READY, 0, StandaloneLaunchProtocol.VERSION);
         Path launcherHome = directory.resolve(".hmcl");
         Path game = Files.createDirectory(directory.resolve("game"));
-        Path otherGame = Files.createDirectory(directory.resolve("other-game"));
         Path sharedJar = launcherHome.resolve("dependencies/universal/instance-updater")
                 .resolve(DigestUtils.digestToString("SHA-256", jar)).resolve("UpdateAgent_core.jar");
         Files.createDirectories(sharedJar.getParent());
         Files.write(sharedJar, jar);
-        Path oldManifest = Files.createDirectory(game.resolve(".mc-update")).resolve("bf656-last-ready-manifest.json");
+        Path state = Files.createDirectory(game.resolve(".mc-update"));
+        Path oldManifest = state.resolve("bf656-last-ready-manifest.json");
         Files.write(oldManifest, signed(publisher, jar, true));
+        Path oldTemporary = Files.writeString(state.resolve("updater-1234.tmp"), "incomplete readiness record");
+        Path resourceManifest = Files.writeString(state.resolve("signed-manifest-cache.properties"), "game resources");
 
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/api/v3/manifest", exchange -> respond(exchange, 404, new byte[0]));
@@ -186,34 +188,60 @@ class BF656UpdaterCoreCacheTest {
                 + "max-no-progress-failures=1\nmanifest-public-key="
                 + Base64.getEncoder().encodeToString(publisher.getPublic().getEncoded())
                 + "\nmanifest-key-id=" + keyId(publisher) + "\n";
-        Files.writeString(game.resolve("mc-update.properties"), config);
-        Path otherConfig = Files.writeString(otherGame.resolve("mc-update.properties"), config);
+        Path configFile = Files.writeString(game.resolve("mc-update.properties"), config);
         server.start();
         try {
-            assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(game, launcherHome));
             Path cache = BF656UpdaterCoreCache.directoryFor(launcherHome, game.toRealPath());
-            assertCachedJar(cache.resolve("remote.zip"), jar);
-            assertTrue(Files.isRegularFile(sharedJar));
-            assertTrue(Files.isRegularFile(oldManifest));
-
-            Path otherCache = BF656UpdaterCoreCache.directoryFor(launcherHome, otherGame.toRealPath());
-            assertFalse(Files.exists(otherCache));
-            BF656UpdaterCoreCache other = new BF656UpdaterCoreCache(otherCache, launcherHome.resolve("dependencies"),
-                    otherGame.toRealPath(), AgentConfig.loadStandalone(otherConfig, otherGame.toRealPath()));
+            BF656UpdaterCoreCache coreCache = new BF656UpdaterCoreCache(cache, game.toRealPath(),
+                    AgentConfig.loadStandalone(configFile, game.toRealPath()));
             Path workingJar = directory.resolve("working.jar");
-            assertNull(other.stageFallback("", null, workingJar, () -> false));
+            assertNull(coreCache.stageFallback("", null, workingJar, () -> false));
 
-            Files.createDirectories(otherCache);
-            try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(otherCache.resolve("remote.zip")))) {
+            // A missing Java executable lets us exercise the offline fallback without opening the real updater GUI.
+            Path missingJava = directory.resolve("missing-java");
+            assertThrows(IOException.class, () -> BF656InstanceUpdater.synchronize(game, launcherHome, missingJava));
+            assertTrue(Files.isRegularFile(cache.resolve("bundled/UpdateAgent_core.jar")));
+            assertFalse(Files.exists(cache.resolve("remote.zip")));
+            assertFalse(Files.exists(oldManifest));
+            assertFalse(Files.exists(oldTemporary));
+            assertEquals("game resources", Files.readString(resourceManifest));
+
+            try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(cache.resolve("remote.zip")))) {
                 zip.putNextEntry(new ZipEntry("manifest.json"));
                 zip.write(signed(publisher, jar, false));
                 zip.putNextEntry(new ZipEntry("UpdateAgent_core.jar"));
                 zip.write(jar);
             }
-            assertNull(other.stageFallback("", null, workingJar, () -> false));
+            assertNull(coreCache.stageFallback("", null, workingJar, () -> false));
         } finally {
             server.stop(0);
         }
+    }
+
+    /// Immediately removes generated files from the shared legacy layout and preserves other data.
+    @Test
+    void deletesSharedLegacyFilesOnTheFirstCleanup(@TempDir Path directory) throws IOException {
+        Path dependencies = directory.resolve("dependencies");
+        Path cache = dependencies.resolve("universal/instance-updater");
+        Path oldHash = Files.createDirectories(cache.resolve("a".repeat(64)));
+        Files.writeString(oldHash.resolve("UpdateAgent_core.jar"), "legacy core");
+        Files.writeString(oldHash.resolve("core-1234.jar"), "incomplete legacy remote core");
+        Files.writeString(oldHash.resolve("updater-1234.jar"), "incomplete legacy bundled core");
+        Path otherHash = Files.createDirectories(cache.resolve("b".repeat(64)));
+        Path recentCore = Files.writeString(otherHash.resolve("UpdateAgent_core.jar"), "recent legacy core");
+        Path otherFile = Files.writeString(otherHash.resolve("keep.txt"), "user file");
+        Path unrelatedCache = Files.createDirectories(cache.resolve("other"));
+        Path unrelatedFile = Files.writeString(unrelatedCache.resolve("UpdateAgent_core.jar"), "unrelated file");
+        Path currentCache = Files.createDirectories(directory.resolve("cache/instance-updater"));
+        Path currentArchive = Files.writeString(currentCache.resolve("remote.zip"), "current archive");
+
+        BF656LegacyUpdaterCache.cleanSharedCache(dependencies);
+        BF656LegacyUpdaterCache.cleanSharedCache(dependencies);
+        assertFalse(Files.exists(oldHash));
+        assertFalse(Files.exists(recentCore));
+        assertTrue(Files.exists(otherFile));
+        assertTrue(Files.exists(unrelatedFile));
+        assertTrue(Files.exists(currentArchive));
     }
 
     /// Reads the permanent remote archive rather than a temporary executable.
@@ -269,7 +297,6 @@ class BF656UpdaterCoreCacheTest {
         byte @Unmodifiable [] waiting = core(directory, "waiting", Startup.PROMPT, 0, StandaloneLaunchProtocol.VERSION);
         Path game = Files.createDirectory(directory.resolve("game"));
         Path launcherHome = directory.resolve(".hmcl");
-        Path legacyDependencies = launcherHome.resolve("dependencies");
         Path pidFile = game.resolve("stalled.pid");
         AtomicReference<byte[]> envelope = new AtomicReference<>(signed(publisher, stable, true));
         AtomicReference<byte[]> artifact = new AtomicReference<>(stable);
@@ -288,14 +315,14 @@ class BF656UpdaterCoreCacheTest {
             var deadline = Duration.ofSeconds(3);
             var normal = new BF656InstanceUpdater.StartupControl(deadline, () -> false, () -> {});
             assertEquals(BF656InstanceUpdater.Result.ALLOWED,
-                    BF656InstanceUpdater.synchronize(game, launcherHome, legacyDependencies, testJava(), normal));
+                    BF656InstanceUpdater.synchronize(game, launcherHome, testJava(), normal));
             assertFalse(coreIsAlive(pidFile));
             assertEquals("stable\nstalled\nstable\n", Files.readString(game.resolve("starts.txt")));
 
             Files.delete(pidFile);
             var cancelled = new BF656InstanceUpdater.StartupControl(deadline, () -> Files.exists(pidFile), () -> {});
             assertThrows(CancellationException.class,
-                    () -> BF656InstanceUpdater.synchronize(game, launcherHome, legacyDependencies, testJava(), cancelled));
+                    () -> BF656InstanceUpdater.synchronize(game, launcherHome, testJava(), cancelled));
             assertFalse(coreIsAlive(pidFile));
             assertEquals("stable\nstalled\nstable\nstalled\n", Files.readString(game.resolve("starts.txt")));
             assertCachedJar(BF656UpdaterCoreCache.directoryFor(launcherHome, game.toRealPath()).resolve("remote.zip"),
@@ -308,7 +335,7 @@ class BF656UpdaterCoreCacheTest {
                 assertTrue(busy.getMessage().startsWith("An update is already running"));
             });
             assertEquals(BF656InstanceUpdater.Result.ALLOWED,
-                    BF656InstanceUpdater.synchronize(game, launcherHome, legacyDependencies, testJava(), concurrent));
+                    BF656InstanceUpdater.synchronize(game, launcherHome, testJava(), concurrent));
             assertEquals("stable\nstable\nwaiting\n", Files.readString(game.resolve("syncs.txt")));
         } finally {
             server.stop(0);
@@ -355,7 +382,7 @@ class BF656UpdaterCoreCacheTest {
     /// Runs the test core with the Java runtime that is executing this test.
     private static BF656InstanceUpdater.Result synchronize(Path game, Path launcherHome)
             throws IOException, InterruptedException {
-        return BF656InstanceUpdater.synchronize(game, launcherHome, launcherHome.resolve("dependencies"), testJava());
+        return BF656InstanceUpdater.synchronize(game, launcherHome, testJava());
     }
 
     /// Resolves this test JVM's launcher for the same Java version on every platform.

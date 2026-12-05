@@ -51,9 +51,6 @@ final class BF656UpdaterCoreCache {
     /// Archive containing the last successfully synchronized remote JAR and its signed envelope.
     private final Path remoteArchive;
 
-    /// The old cache root, used to reuse downloads from launchers that ran directly from hash directories.
-    private final Path legacyDirectory;
-
     /// Directory used by the original updater for resource trust and the standalone process lock.
     private final Path gameDirectory;
 
@@ -75,9 +72,8 @@ final class BF656UpdaterCoreCache {
     record Candidate(String hash, @Nullable String envelopeToSave) {
     }
 
-    /// Resolves the launcher-owned archive, legacy downloads and game updater trust configuration.
-    BF656UpdaterCoreCache(Path directory, Path legacyDependencies, Path gameDirectory, AgentConfig config) {
-        this.legacyDirectory = legacyDependencies.toAbsolutePath().resolve("universal/instance-updater");
+    /// Resolves the launcher-owned archive and game updater trust configuration.
+    BF656UpdaterCoreCache(Path directory, Path gameDirectory, AgentConfig config) {
         this.remoteArchive = directory.resolve("remote.zip");
         this.gameDirectory = gameDirectory;
         this.config = config;
@@ -109,7 +105,7 @@ final class BF656UpdaterCoreCache {
             if (cached != null) {
                 return cached;
             }
-            if (!release.hash().equals(bundledHash) && !stageLegacy(release, workingJar)) {
+            if (!release.hash().equals(bundledHash)) {
                 client.downloadWithFallback(artifact.getPath(), workingJar.toFile(), release.size(), release.hash());
                 verifyProtocol(workingJar);
             }
@@ -120,38 +116,25 @@ final class BF656UpdaterCoreCache {
         }
     }
 
-    /// Revalidates the previous remote release, or an old installation's cache before its first migration.
+    /// Revalidates the previous remote release from this run directory's launcher cache.
     @Nullable Candidate stageFallback(String bundledHash, @Nullable Candidate attempted, Path workingJar,
                                       BooleanSupplier cancelled) {
-        if (Files.isRegularFile(remoteArchive)) {
-            try (ZipFile archive = new ZipFile(remoteArchive.toFile())) {
-                @Nullable ZipEntry manifest = archive.getEntry(MANIFEST_ENTRY);
-                if (manifest != null) {
-                    try (InputStream input = archive.getInputStream(manifest)) {
-                        @Nullable Release release = readRelease(input, cancelled);
-                        if (release != null && canRetry(release, bundledHash, attempted)
-                                && stageArchiveJar(archive, release, workingJar)) {
-                            return new Candidate(release.hash(), null);
-                        }
+        if (!Files.isRegularFile(remoteArchive)) {
+            return null;
+        }
+        try (ZipFile archive = new ZipFile(remoteArchive.toFile())) {
+            @Nullable ZipEntry manifest = archive.getEntry(MANIFEST_ENTRY);
+            if (manifest != null) {
+                try (InputStream input = archive.getInputStream(manifest)) {
+                    @Nullable Release release = readRelease(input, cancelled);
+                    if (release != null && canRetry(release, bundledHash, attempted)
+                            && stageArchiveJar(archive, release, workingJar)) {
+                        return new Candidate(release.hash(), null);
                     }
                 }
-            } catch (IOException e) {
-                LOG.warning("Could not reuse the cached BF656 updater", e);
-            }
-            return null;
-        }
-
-        Path legacyManifest = gameDirectory.resolve(".mc-update/bf656-last-ready-manifest.json");
-        if (!Files.isRegularFile(legacyManifest)) {
-            return null;
-        }
-        try (InputStream input = Files.newInputStream(legacyManifest)) {
-            @Nullable Release release = readRelease(input, cancelled);
-            if (release != null && canRetry(release, bundledHash, attempted) && stageLegacy(release, workingJar)) {
-                return new Candidate(release.hash(), release.envelope());
             }
         } catch (IOException e) {
-            LOG.warning("Could not reuse the legacy BF656 updater", e);
+            LOG.warning("Could not reuse the cached BF656 updater", e);
         }
         return null;
     }
@@ -251,20 +234,6 @@ final class BF656UpdaterCoreCache {
             }
         }
         return verifyStaged(workingJar, release);
-    }
-
-    /// Reuses an older download without changing files still usable by an earlier launcher.
-    private boolean stageLegacy(Release release, Path workingJar) {
-        Path jar = legacyDirectory.resolve(release.hash()).resolve(CORE_FILENAME);
-        try {
-            if (Files.isRegularFile(jar) && Files.size(jar) == release.size()) {
-                Files.copy(jar, workingJar, StandardCopyOption.REPLACE_EXISTING);
-                return verifyStaged(workingJar, release);
-            }
-        } catch (IOException e) {
-            LOG.warning("Could not reuse a legacy BF656 updater download", e);
-        }
-        return false;
     }
 
     /// Groups launcher-owned files by the canonical game run directory, including paths shared by several instances.
