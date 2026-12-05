@@ -123,38 +123,45 @@ final class BF656UpdaterCoreCache {
         }
     }
 
-    /// Checks the cached release with this instance's offline trust and stages its verified JAR.
+    /// Selects a verified offline core from the shared archive or this instance's legacy cache.
     private @Nullable Candidate stageOffline(String bundledHash, Path workingJar, BooleanSupplier cancelled) {
-        try {
-            if (Files.isRegularFile(remoteArchive)) {
-                try (ZipFile archive = new ZipFile(remoteArchive.toFile())) {
-                    @Nullable ZipEntry manifest = archive.getEntry(MANIFEST_ENTRY);
-                    if (manifest == null) {
-                        return null;
-                    }
-                    try (InputStream input = archive.getInputStream(manifest)) {
-                        @Nullable Release release = readRelease(input, cancelled);
-                        if (release != null && !release.hash().equals(bundledHash)
-                                && stageArchiveJar(archive, release, workingJar)) {
-                            return new Candidate(release.hash(), null);
-                        }
-                        return null;
-                    }
-                }
+        @Nullable Candidate archived = stageOfflineArchive(bundledHash, workingJar, cancelled);
+        if (archived != null) {
+            return archived;
+        }
+        Path legacyManifest = gameDirectory.resolve(".mc-update/bf656-last-ready-manifest.json");
+        if (!Files.isRegularFile(legacyManifest)) {
+            return null;
+        }
+        try (InputStream input = Files.newInputStream(legacyManifest)) {
+            @Nullable Release release = readRelease(input, cancelled);
+            if (release != null && !release.hash().equals(bundledHash) && stageLegacy(release, workingJar)) {
+                return new Candidate(release.hash(), null);
             }
+        } catch (IOException e) {
+            LOG.warning("Could not reuse this instance's legacy BF656 updater", e);
+        }
+        return null;
+    }
 
-            // An existing installation can still start offline before its first online launch.
-            Path legacyManifest = gameDirectory.resolve(".mc-update/bf656-last-ready-manifest.json");
-            if (Files.isRegularFile(legacyManifest)) {
-                try (InputStream input = Files.newInputStream(legacyManifest)) {
+    /// Stages the shared archive only when both its envelope and its JAR verify for this instance.
+    private @Nullable Candidate stageOfflineArchive(String bundledHash, Path workingJar, BooleanSupplier cancelled) {
+        if (!Files.isRegularFile(remoteArchive)) {
+            return null;
+        }
+        try (ZipFile archive = new ZipFile(remoteArchive.toFile())) {
+            @Nullable ZipEntry manifest = archive.getEntry(MANIFEST_ENTRY);
+            if (manifest != null) {
+                try (InputStream input = archive.getInputStream(manifest)) {
                     @Nullable Release release = readRelease(input, cancelled);
-                    if (release != null && !release.hash().equals(bundledHash) && stageLegacy(release, workingJar)) {
+                    if (release != null && !release.hash().equals(bundledHash)
+                            && stageArchiveJar(archive, release, workingJar)) {
                         return new Candidate(release.hash(), null);
                     }
                 }
             }
         } catch (IOException e) {
-            LOG.warning("Could not reuse the cached BF656 updater", e);
+            LOG.warning("Could not reuse the shared BF656 updater archive", e);
         }
         return null;
     }

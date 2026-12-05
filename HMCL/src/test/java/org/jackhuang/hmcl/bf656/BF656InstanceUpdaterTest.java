@@ -84,6 +84,22 @@ public final class BF656InstanceUpdaterTest {
         assertTrue(BF656InstanceUpdater.hasServerConfiguration(configuration));
     }
 
+    /// A private directory in the launcher fallback is removed immediately when no child was started.
+    @Test
+    void cleansTheLauncherTemporaryDirectoryWhenSystemTempIsUnavailable(@TempDir Path directory)
+            throws IOException {
+        Path blocked = Files.createFile(directory.resolve("system-temp"));
+        Path launcherTemp = directory.resolve("launcher-temp/instance-updater");
+        Path privateDirectory;
+        try (var core = new BF656InstanceUpdater.WorkingCore(launcherTemp,
+                () -> Files.createTempDirectory(blocked, "updater-"))) {
+            privateDirectory = core.jar.getParent();
+            assertEquals(launcherTemp, privateDirectory.getParent());
+            Files.writeString(core.jar, "staged updater");
+        }
+        assertFalse(Files.exists(privateDirectory));
+    }
+
     /// The packaged core is executable, carries its license and repairs corrupt cache entries.
     @Test
     void verifiesAndReusesTheBundledCore(@TempDir Path dependencies) throws IOException {

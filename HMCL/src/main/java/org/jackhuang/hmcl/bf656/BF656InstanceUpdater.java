@@ -17,6 +17,7 @@ import org.jackhuang.hmcl.ui.construct.MessageDialogPane.MessageType;
 import org.jackhuang.hmcl.util.DigestUtils;
 import org.jackhuang.hmcl.util.StringUtils;
 import org.jackhuang.hmcl.util.function.ExceptionalConsumer;
+import org.jackhuang.hmcl.util.function.ExceptionalSupplier;
 import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
@@ -306,7 +307,8 @@ public final class BF656InstanceUpdater {
         Files.createDirectories(gameDirectory);
         AgentConfig config = AgentConfig.loadStandalone(configuration, gameDirectory);
         BF656UpdaterCoreCache cache = new BF656UpdaterCoreCache(dependencies, gameDirectory, config);
-        try (WorkingCore core = new WorkingCore()) {
+        Path launcherTempDirectory = Metadata.HMCL_LOCAL_HOME.resolve("tmp/instance-updater");
+        try (WorkingCore core = new WorkingCore(launcherTempDirectory)) {
             @Nullable BF656UpdaterCoreCache.Candidate remote =
                     cache.stageRemote(servers, bundledHash, core.jar, control::checkpoint, control.cancelled());
             control.checkpoint();
@@ -322,7 +324,7 @@ public final class BF656InstanceUpdater {
 
         control.checkpoint();
         // Windows can briefly retain a file handle after the remote child has terminated.
-        try (WorkingCore core = new WorkingCore()) {
+        try (WorkingCore core = new WorkingCore(launcherTempDirectory)) {
             bundledCore.accept(core.jar);
             return Objects.requireNonNull(runCore(core, configuration, gameDirectory, javaExecutable, control, null));
         }
@@ -396,19 +398,39 @@ public final class BF656InstanceUpdater {
 
     /// Gives each child its own JAR path so shared cache changes cannot affect a running core.
     @NotNullByDefault
-    private static final class WorkingCore implements AutoCloseable {
+    static final class WorkingCore implements AutoCloseable {
+        /// Prefix used for each private launch directory in either temporary location.
+        private static final String DIRECTORY_PREFIX = "bf656-updater-";
+
         /// The private launch directory is outside the shared persistent cache.
         private final Path directory;
 
         /// The executable used by the current child process.
-        private final Path jar;
+        final Path jar;
 
         /// The last child started with this JAR, if one was started.
         private @Nullable Process process;
 
-        /// Reserves a directory for this launch's executable.
-        private WorkingCore() throws IOException {
-            directory = Files.createTempDirectory("bf656-updater-");
+        /// Prefers the system temporary directory and falls back to the launcher-owned location.
+        private WorkingCore(Path launcherTempDirectory) throws IOException {
+            this(launcherTempDirectory, () -> Files.createTempDirectory(DIRECTORY_PREFIX));
+        }
+
+        /// Reserves a private launch directory using the supplied preferred directory allocator.
+        WorkingCore(Path launcherTempDirectory, ExceptionalSupplier<Path, IOException> preferred) throws IOException {
+            Path workingDirectory;
+            try {
+                workingDirectory = preferred.get();
+            } catch (IOException systemFailure) {
+                try {
+                    Files.createDirectories(launcherTempDirectory);
+                    workingDirectory = Files.createTempDirectory(launcherTempDirectory, DIRECTORY_PREFIX);
+                } catch (IOException launcherFailure) {
+                    launcherFailure.addSuppressed(systemFailure);
+                    throw launcherFailure;
+                }
+            }
+            directory = workingDirectory;
             jar = directory.resolve("UpdateAgent_core.jar");
         }
 

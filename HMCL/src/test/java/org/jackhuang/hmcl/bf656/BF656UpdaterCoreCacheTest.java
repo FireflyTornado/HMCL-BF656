@@ -141,6 +141,24 @@ class BF656UpdaterCoreCacheTest {
         Files.writeString(otherGame.resolve("mc-update.properties"), serverConfig);
         assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(otherGame, dependencies, bundled));
         assertEquals("bundled\n", Files.readString(otherGame.resolve("starts.txt")));
+
+        // The other instance can still reuse its old signed core, even when it cannot read the shared archive.
+        Files.writeString(otherGame.resolve("mc-update.properties"), serverConfig
+                + "manifest-public-key=" + Base64.getEncoder().encodeToString(otherPublisher.getPublic().getEncoded())
+                + "\nmanifest-key-id=" + keyId(otherPublisher) + "\n");
+        Path legacyJar = cache.getParent().resolve(DigestUtils.digestToString("SHA-256", stable))
+                .resolve("UpdateAgent_core.jar");
+        Files.createDirectories(legacyJar.getParent());
+        Files.write(legacyJar, stable);
+        Path legacyManifest = Files.createDirectories(otherGame.resolve(".mc-update"))
+                .resolve("bf656-last-ready-manifest.json");
+        Files.write(legacyManifest, signed(otherPublisher, stable, true));
+        assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(otherGame, dependencies, bundled));
+
+        Files.writeString(cache, "corrupt shared archive");
+        assertEquals(BF656InstanceUpdater.Result.ALLOWED, synchronize(otherGame, dependencies, bundled));
+        assertEquals("bundled\nstable\nstable\n", Files.readString(otherGame.resolve("starts.txt")));
+        assertEquals("corrupt shared archive", Files.readString(cache));
     }
 
     /// Uses the new core even when saving its cache fails, then replaces the cache on the next launch.
