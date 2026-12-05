@@ -42,7 +42,7 @@ import java.util.zip.ZipOutputStream;
 
 import static org.jackhuang.hmcl.util.logging.Logger.LOG;
 
-/// Stages verified cores and keeps one signed remote release per game run directory.
+/// Stages verified cores and keeps one signed remote release per game instance.
 @NotNullByDefault
 final class BF656UpdaterCoreCache {
     /// Upper bound for the executable served by the original updater's download route.
@@ -148,7 +148,7 @@ final class BF656UpdaterCoreCache {
         }
     }
 
-    /// Revalidates the previous remote release from this run directory's launcher cache.
+    /// Revalidates the previous remote release from this instance's launcher cache.
     @Nullable Candidate stageFallback(String bundledHash, @Nullable Candidate attempted, Path workingJar,
                                       BooleanSupplier cancelled) {
         @Nullable Candidate cached = stageFallback(remoteArchive, bundledHash, attempted, workingJar, cancelled);
@@ -355,10 +355,9 @@ final class BF656UpdaterCoreCache {
         return verifyStaged(workingJar, release);
     }
 
-    /// Groups launcher-owned files by the canonical game run directory, including paths shared by several instances.
-    static Path directoryFor(Path launcherHome, Path realGameDirectory) {
-        String key = DigestUtils.digestToString("SHA-256", realGameDirectory.toString().getBytes(StandardCharsets.UTF_8));
-        return launcherHome.toAbsolutePath().resolve("cache/instance-updater").resolve(key);
+    /// Locates the launcher-owned updater cache under the instance root.
+    static Path directoryFor(Path instanceRoot) {
+        return instanceRoot.toAbsolutePath().normalize().resolve(".hmcl/cache/instance-updater");
     }
 
     /// Acquires an updater lock or reports an update already running in this JVM or another process.

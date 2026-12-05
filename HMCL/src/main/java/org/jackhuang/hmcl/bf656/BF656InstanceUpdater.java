@@ -171,7 +171,7 @@ public final class BF656InstanceUpdater {
                     () -> authorizeStart(disableLauncherCancellation));
             return Task.supplyAsync(Schedulers.io(), () -> {
                 try {
-                    return synchronize(gameDirectory, Metadata.HMCL_LOCAL_HOME, launcherJava(), control);
+                    return synchronize(gameDirectory, instance.getInstanceRoot(), launcherJava(), control);
                 } catch (CancellationException cancelled) {
                     throw cancelled;
                 } catch (IOException | RuntimeException failure) {
@@ -284,14 +284,14 @@ public final class BF656InstanceUpdater {
     }
 
     /// Tries the published core, the last successful remote core, then the bundled core as needed.
-    static Result synchronize(Path gameDirectory, Path launcherHome, Path javaExecutable)
+    static Result synchronize(Path gameDirectory, Path instanceRoot, Path javaExecutable)
             throws IOException, InterruptedException {
-        return synchronize(gameDirectory, launcherHome, javaExecutable,
+        return synchronize(gameDirectory, instanceRoot, javaExecutable,
                 new StartupControl(STARTUP_TIMEOUT, () -> false, () -> {}));
     }
 
     /// Keeps the cache transaction exclusive from preparation through process exit and any promotion.
-    static Result synchronize(Path gameDirectory, Path launcherHome, Path javaExecutable, StartupControl control)
+    static Result synchronize(Path gameDirectory, Path instanceRoot, Path javaExecutable, StartupControl control)
             throws IOException, InterruptedException {
         control.checkpoint();
         Path configuration = configurationOf(gameDirectory.toAbsolutePath());
@@ -302,7 +302,7 @@ public final class BF656InstanceUpdater {
 
         Path realGameDirectory = gameDirectory.toRealPath();
         BF656LegacyUpdaterCache.cleanGameState(realGameDirectory);
-        Path directory = Files.createDirectories(BF656UpdaterCoreCache.directoryFor(launcherHome, realGameDirectory));
+        Path directory = Files.createDirectories(BF656UpdaterCoreCache.directoryFor(instanceRoot));
         AgentConfig config = AgentConfig.loadStandalone(configuration, realGameDirectory);
         BF656UpdaterCoreCache cache = new BF656UpdaterCoreCache(directory, realGameDirectory, config);
         try (BF656UpdaterCacheSession session = BF656UpdaterCacheSession.open(directory, realGameDirectory)) {
@@ -532,7 +532,7 @@ public final class BF656InstanceUpdater {
         };
     }
 
-    /// Reuses or replaces the bundled JAR in this run directory's launcher cache, under the cache lock.
+    /// Reuses or replaces the bundled JAR in this instance's launcher cache, under the cache lock.
     static Path prepareCore(Path directory) throws IOException {
         Path target = directory.resolve("bundled/UpdateAgent_core.jar");
         Path cache = target.getParent();

@@ -30,7 +30,7 @@ final class BF656UpdaterCacheSession implements AutoCloseable {
     /// Maximum time to retry deleting a working JAR after Windows reports that it is still open.
     private static final Duration CLEANUP_TIMEOUT = Duration.ofSeconds(1);
 
-    /// The core cache for the selected run directory.
+    /// The core cache for the selected instance.
     private final Path directory;
 
     /// Keeps the cache lock open for the lifetime of this session.

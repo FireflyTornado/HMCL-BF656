@@ -59,16 +59,16 @@ public final class BF656InstanceUpdaterTest {
     void requiresConfigurationInGameRunDirectory(@TempDir Path directory) throws IOException, InterruptedException {
         Files.writeString(directory.resolve("mc-update.properties"), "server=https://updates.invalid\n");
         Path game = directory.resolve("game");
-        Path launcherHome = directory.resolve(".hmcl");
+        Path instanceRoot = directory.resolve("instance");
         Path java = directory.resolve("no-java");
         assertEquals(BF656InstanceUpdater.Result.UNCONFIGURED,
-                BF656InstanceUpdater.synchronize(game, launcherHome, java));
+                BF656InstanceUpdater.synchronize(game, instanceRoot, java));
         assertFalse(Files.exists(game));
         Files.createDirectory(game);
         Files.writeString(game.resolve("mc-update.properties"), "server= \n");
         assertEquals(BF656InstanceUpdater.Result.UNCONFIGURED,
-                BF656InstanceUpdater.synchronize(game, launcherHome, java));
-        assertFalse(Files.exists(launcherHome));
+                BF656InstanceUpdater.synchronize(game, instanceRoot, java));
+        assertFalse(Files.exists(instanceRoot));
     }
 
     /// The enable and launch checks both require a readable properties file with a server.
