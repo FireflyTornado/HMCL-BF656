@@ -59,16 +59,17 @@ public final class BF656InstanceUpdaterTest {
     void requiresConfigurationInGameRunDirectory(@TempDir Path directory) throws IOException, InterruptedException {
         Files.writeString(directory.resolve("mc-update.properties"), "server=https://updates.invalid\n");
         Path game = directory.resolve("game");
-        Path dependencies = directory.resolve("dependencies");
+        Path launcherHome = directory.resolve(".hmcl");
+        Path legacyDependencies = launcherHome.resolve("dependencies");
         Path java = directory.resolve("no-java");
         assertEquals(BF656InstanceUpdater.Result.UNCONFIGURED,
-                BF656InstanceUpdater.synchronize(game, dependencies, java));
+                BF656InstanceUpdater.synchronize(game, launcherHome, legacyDependencies, java));
         assertFalse(Files.exists(game));
         Files.createDirectory(game);
         Files.writeString(game.resolve("mc-update.properties"), "server= \n");
         assertEquals(BF656InstanceUpdater.Result.UNCONFIGURED,
-                BF656InstanceUpdater.synchronize(game, dependencies, java));
-        assertFalse(Files.exists(dependencies));
+                BF656InstanceUpdater.synchronize(game, launcherHome, legacyDependencies, java));
+        assertFalse(Files.exists(launcherHome));
     }
 
     /// The enable and launch checks both require a readable properties file with a server.
@@ -86,10 +87,10 @@ public final class BF656InstanceUpdaterTest {
 
     /// The packaged core is executable, carries its license and repairs corrupt cache entries.
     @Test
-    void verifiesAndReusesTheBundledCore(@TempDir Path dependencies) throws IOException {
-        Path cached = BF656InstanceUpdater.prepareCore(dependencies);
+    void verifiesAndReusesTheBundledCore(@TempDir Path directory) throws IOException {
+        Path cached = BF656InstanceUpdater.prepareCore(directory);
         String digest = DigestUtils.digestToString("SHA-256", cached);
-        assertEquals(digest, cached.getParent().getFileName().toString());
+        assertEquals(directory.resolve("bundled/UpdateAgent_core.jar"), cached);
         try (JarFile jar = new JarFile(cached.toFile())) {
             assertEquals("com.zack88604.autoupdater.bootstrap.StandaloneUpdater",
                     jar.getManifest().getMainAttributes().getValue("Main-Class"));
@@ -98,11 +99,11 @@ public final class BF656InstanceUpdaterTest {
         }
         FileTime earlier = FileTime.fromMillis(1_000_000);
         Files.setLastModifiedTime(cached, earlier);
-        assertEquals(cached, BF656InstanceUpdater.prepareCore(dependencies));
+        assertEquals(cached, BF656InstanceUpdater.prepareCore(directory));
         assertEquals(earlier, Files.getLastModifiedTime(cached));
 
         Files.writeString(cached, "corrupt cached jar");
-        assertEquals(cached, BF656InstanceUpdater.prepareCore(dependencies));
+        assertEquals(cached, BF656InstanceUpdater.prepareCore(directory));
         assertEquals(digest, DigestUtils.digestToString("SHA-256", cached));
     }
 }
