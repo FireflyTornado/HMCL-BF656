@@ -22,14 +22,18 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.Signature;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Properties;
@@ -258,6 +262,83 @@ class BF656UpdaterCoreCacheTest {
                 assertArrayEquals(expected, input.readAllBytes());
             }
         }
+    }
+
+    /// Exercises non-atomic publication, interrupted replacement, verification failure, and backup recovery.
+    @Test
+    void keepsThePreviousRemoteArchiveUntilNonAtomicReplacementIsVerified(@TempDir Path directory) throws Exception {
+        KeyPair publisher = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        byte @Unmodifiable [] previous = core(directory, "previous", Startup.READY, 0, StandaloneLaunchProtocol.VERSION);
+        byte @Unmodifiable [] next = core(directory, "next", Startup.READY, 0, StandaloneLaunchProtocol.VERSION);
+        Path previousCore = directory.resolve("previous.jar");
+        Path nextCore = directory.resolve("next.jar");
+        Path game = Files.createDirectory(directory.resolve("game"));
+        Path config = Files.writeString(game.resolve("mc-update.properties"),
+                "server=http://127.0.0.1:1\n"
+                        + "manifest-public-key=" + Base64.getEncoder().encodeToString(publisher.getPublic().getEncoded())
+                        + "\nmanifest-key-id=" + keyId(publisher) + "\n");
+        Path cacheDirectory = Files.createDirectory(directory.resolve("cache"));
+        Path active = cacheDirectory.resolve("remote.zip");
+        Path backup = cacheDirectory.resolve("remote.previous.zip");
+        AtomicInteger replacementFailure = new AtomicInteger();
+        AtomicInteger ordinaryMoves = new AtomicInteger();
+        BF656UpdaterCoreCache cache = new BF656UpdaterCoreCache(cacheDirectory, game.toRealPath(),
+                AgentConfig.loadStandalone(config, game.toRealPath()), (source, target, options) -> {
+                    if (Arrays.asList(options).contains(StandardCopyOption.ATOMIC_MOVE)) {
+                        if (Files.exists(target)) {
+                            throw new FileAlreadyExistsException(target.toString());
+                        }
+                        throw new AtomicMoveNotSupportedException(source.toString(), target.toString(), "test provider");
+                    }
+                    ordinaryMoves.incrementAndGet();
+                    if (replacementFailure.get() != 0) {
+                        Files.writeString(target, "incomplete archive");
+                        if (replacementFailure.get() == 1) {
+                            throw new IOException("interrupted replacement");
+                        }
+                        return;
+                    }
+                    Files.move(source, target, options);
+                });
+        var oldCandidate = new BF656UpdaterCoreCache.Candidate(DigestUtils.digestToString("SHA-256", previous),
+                new String(signed(publisher, previous, true), StandardCharsets.UTF_8));
+        var nextCandidate = new BF656UpdaterCoreCache.Candidate(DigestUtils.digestToString("SHA-256", next),
+                new String(signed(publisher, next, true), StandardCharsets.UTF_8));
+
+        cache.remember(oldCandidate, previousCore);
+        assertCachedJar(active, previous);
+        assertFalse(Files.exists(backup));
+
+        replacementFailure.set(1);
+        cache.remember(nextCandidate, nextCore);
+        assertEquals("incomplete archive", Files.readString(active));
+        assertCachedJar(backup, previous);
+
+        replacementFailure.set(2);
+        cache.remember(nextCandidate, nextCore);
+        assertEquals("incomplete archive", Files.readString(active));
+        assertCachedJar(backup, previous);
+        assertEquals(3, ordinaryMoves.get());
+
+        Path workingJar = directory.resolve("recovered.jar");
+        @Nullable BF656UpdaterCoreCache.Candidate recovered = cache.stageFallback("", null, workingJar, () -> false);
+        assertNotNull(recovered);
+        assertEquals(oldCandidate, recovered);
+        assertArrayEquals(previous, Files.readAllBytes(workingJar));
+        Files.delete(active);
+        assertEquals(oldCandidate, cache.stageFallback("", null, workingJar, () -> false));
+
+        replacementFailure.set(0);
+        cache.remember(recovered, workingJar);
+        assertCachedJar(active, previous);
+        assertFalse(Files.exists(backup));
+        cache.remember(nextCandidate, nextCore);
+        assertCachedJar(active, next);
+        assertFalse(Files.exists(backup));
+
+        Files.copy(active, backup);
+        assertNotNull(cache.stageFallback("", null, workingJar, () -> false));
+        assertFalse(Files.exists(backup));
     }
 
     /// A chunked response must obey a byte limit even when the mirror omits Content-Length.

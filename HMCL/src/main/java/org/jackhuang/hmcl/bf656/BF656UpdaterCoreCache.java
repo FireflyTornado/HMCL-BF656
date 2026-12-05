@@ -14,6 +14,7 @@ import org.jetbrains.annotations.NotNullByDefault;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.Unmodifiable;
 
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -21,7 +22,11 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.CopyOption;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
@@ -31,6 +36,7 @@ import java.util.function.BooleanSupplier;
 import java.util.jar.JarFile;
 import java.util.jar.Manifest;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipException;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 
@@ -50,6 +56,12 @@ final class BF656UpdaterCoreCache {
 
     /// Archive containing the last successfully synchronized remote JAR and its signed envelope.
     private final Path remoteArchive;
+
+    /// Previous complete archive retained while a non-atomic replacement is in progress.
+    private final Path recoveryArchive;
+
+    /// Performs the provider's move operation and allows filesystem failures to be exercised in tests.
+    private final ArchiveMove archiveMove;
 
     /// Directory used by the original updater for resource trust and the standalone process lock.
     private final Path gameDirectory;
@@ -72,9 +84,24 @@ final class BF656UpdaterCoreCache {
     record Candidate(String hash, @Nullable String envelopeToSave) {
     }
 
+    /// Moves a complete staging file to the active archive using the requested filesystem options.
+    @FunctionalInterface
+    @NotNullByDefault
+    interface ArchiveMove {
+        /// Replaces the destination through the selected filesystem provider.
+        void move(Path source, Path target, CopyOption... options) throws IOException;
+    }
+
     /// Resolves the launcher-owned archive and game updater trust configuration.
     BF656UpdaterCoreCache(Path directory, Path gameDirectory, AgentConfig config) {
+        this(directory, gameDirectory, config, Files::move);
+    }
+
+    /// Allows tests to simulate providers that cannot atomically replace an archive.
+    BF656UpdaterCoreCache(Path directory, Path gameDirectory, AgentConfig config, ArchiveMove archiveMove) {
         this.remoteArchive = directory.resolve("remote.zip");
+        this.recoveryArchive = directory.resolve("remote.previous.zip");
+        this.archiveMove = archiveMove;
         this.gameDirectory = gameDirectory;
         this.config = config;
     }
@@ -101,7 +128,12 @@ final class BF656UpdaterCoreCache {
                 return null;
             }
             Release release = releaseOf(artifact, envelope);
-            @Nullable Candidate cached = stageCached(release, workingJar);
+            @Nullable Candidate cached = stageCached(remoteArchive, release, workingJar);
+            if (cached != null && cached.envelopeToSave() == null) {
+                discardRecoveryArchive();
+            } else if (cached == null) {
+                cached = stageCached(recoveryArchive, release, workingJar);
+            }
             if (cached != null) {
                 return cached;
             }
@@ -119,19 +151,25 @@ final class BF656UpdaterCoreCache {
     /// Revalidates the previous remote release from this run directory's launcher cache.
     @Nullable Candidate stageFallback(String bundledHash, @Nullable Candidate attempted, Path workingJar,
                                       BooleanSupplier cancelled) {
-        if (!Files.isRegularFile(remoteArchive)) {
+        @Nullable Candidate cached = stageFallback(remoteArchive, bundledHash, attempted, workingJar, cancelled);
+        if (cached != null) {
+            discardRecoveryArchive();
+            return cached;
+        }
+        return stageFallback(recoveryArchive, bundledHash, attempted, workingJar, cancelled);
+    }
+
+    /// Stages one verified archive and schedules restoration when the working core comes from the backup.
+    private @Nullable Candidate stageFallback(Path source, String bundledHash, @Nullable Candidate attempted,
+                                              Path workingJar, BooleanSupplier cancelled) {
+        if (!Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)) {
             return null;
         }
-        try (ZipFile archive = new ZipFile(remoteArchive.toFile())) {
-            @Nullable ZipEntry manifest = archive.getEntry(MANIFEST_ENTRY);
-            if (manifest != null) {
-                try (InputStream input = archive.getInputStream(manifest)) {
-                    @Nullable Release release = readRelease(input, cancelled);
-                    if (release != null && canRetry(release, bundledHash, attempted)
-                            && stageArchiveJar(archive, release, workingJar)) {
-                        return new Candidate(release.hash(), null);
-                    }
-                }
+        try (ZipFile archive = new ZipFile(source.toFile())) {
+            @Nullable Release release = readRelease(archive, trustedVerifier(null, cancelled));
+            if (release != null && canRetry(release, bundledHash, attempted)
+                    && stageArchiveJar(archive, release, workingJar)) {
+                return new Candidate(release.hash(), source.equals(recoveryArchive) ? release.envelope() : null);
             }
         } catch (IOException e) {
             LOG.warning("Could not reuse the cached BF656 updater", e);
@@ -144,11 +182,23 @@ final class BF656UpdaterCoreCache {
         return !release.hash().equals(bundledHash) && (attempted == null || !release.hash().equals(attempted.hash()));
     }
 
-    /// Reads an offline manifest within the same bound as manifests received over HTTP.
-    private @Nullable Release readRelease(InputStream input, BooleanSupplier cancelled) throws IOException {
-        String envelope = readEnvelope(input);
-        @Nullable AgentArtifact artifact = verifiedArtifact(trustedVerifier(null, cancelled), envelope);
-        return artifact == null ? null : releaseOf(artifact, envelope);
+    /// Reads a cached release and verifies its envelope against the current game updater trust.
+    private static @Nullable Release readRelease(ZipFile archive, ManifestSignatureVerifier verifier) throws IOException {
+        @Nullable ZipEntry manifest = archive.getEntry(MANIFEST_ENTRY);
+        if (manifest == null || manifest.getSize() > ServerClient.MAX_MANIFEST_BYTES) {
+            return null;
+        }
+        String envelope;
+        try (InputStream input = archive.getInputStream(manifest)) {
+            envelope = readEnvelope(input);
+        }
+        try {
+            @Nullable AgentArtifact artifact = verifiedArtifact(verifier, envelope);
+            return artifact == null ? null : releaseOf(artifact, envelope);
+        } catch (IOException e) {
+            LOG.warning("Could not verify a cached BF656 updater manifest", e);
+            return null;
+        }
     }
 
     /// Reads a cached envelope without allowing oversized metadata.
@@ -160,13 +210,16 @@ final class BF656UpdaterCoreCache {
         return new String(bytes, StandardCharsets.UTF_8);
     }
 
-    /// Atomically publishes the successful core and its signed envelope together.
+    /// Publishes the successful core and its signed envelope as a recoverable pair.
     void remember(Candidate candidate, Path workingJar) {
         @Nullable String envelope = candidate.envelopeToSave();
         if (envelope == null) {
             return;
         }
         try {
+            if (!candidate.hash().equals(DigestUtils.digestToString("SHA-256", workingJar))) {
+                throw new IOException("The BF656 updater JAR changed after verification");
+            }
             Path temporary = Files.createTempFile(remoteArchive.getParent(), "remote-", ".tmp");
             try {
                 try (ZipOutputStream archive = new ZipOutputStream(Files.newOutputStream(temporary))) {
@@ -178,8 +231,7 @@ final class BF656UpdaterCoreCache {
                     archive.putNextEntry(new ZipEntry(CORE_FILENAME));
                     Files.copy(workingJar, archive);
                 }
-                // An unavailable atomic replacement leaves the existing cache intact.
-                Files.move(temporary, remoteArchive, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                publish(temporary);
             } finally {
                 Files.deleteIfExists(temporary);
             }
@@ -188,17 +240,84 @@ final class BF656UpdaterCoreCache {
         }
     }
 
+    /// Prefers atomic replacement and retains a previous archive when ordinary replacement is required.
+    private void publish(Path temporary) throws IOException {
+        try {
+            archiveMove.move(temporary, remoteArchive, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException | FileAlreadyExistsException e) {
+            preservePreviousArchive();
+            String expected = DigestUtils.digestToString("SHA-256", temporary);
+            archiveMove.move(temporary, remoteArchive, StandardCopyOption.REPLACE_EXISTING);
+            if (!expected.equals(DigestUtils.digestToString("SHA-256", remoteArchive))) {
+                throw new IOException("Incomplete replacement of the BF656 updater archive");
+            }
+        }
+        discardRecoveryArchive();
+    }
+
+    /// Completes a backup before changing the active archive, keeping an existing usable backup if needed.
+    private void preservePreviousArchive() throws IOException {
+        if (Files.notExists(remoteArchive, LinkOption.NOFOLLOW_LINKS)) {
+            return;
+        }
+        if (!Files.isRegularFile(remoteArchive, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("The active BF656 updater archive is not a regular file");
+        }
+        if (!Files.notExists(recoveryArchive, LinkOption.NOFOLLOW_LINKS)) {
+            if (!Files.isRegularFile(recoveryArchive, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("The BF656 updater recovery archive is not a regular file");
+            }
+            ManifestSignatureVerifier verifier = trustedVerifier(null, () -> false);
+            Path scratch = Files.createTempFile(remoteArchive.getParent(), "remote-", ".tmp");
+            try {
+                if (!isUsableArchive(remoteArchive, verifier, scratch)
+                        && isUsableArchive(recoveryArchive, verifier, scratch)) {
+                    return;
+                }
+            } finally {
+                Files.deleteIfExists(scratch);
+            }
+        }
+        // The active archive remains readable during the copy, even if the copy is interrupted.
+        Files.copy(remoteArchive, recoveryArchive, StandardCopyOption.REPLACE_EXISTING);
+        if (Files.mismatch(remoteArchive, recoveryArchive) != -1) {
+            throw new IOException("Incomplete backup of the BF656 updater archive");
+        }
+    }
+
+    /// Removes a backup once a complete active archive has been published or verified.
+    private void discardRecoveryArchive() {
+        if (Files.isRegularFile(recoveryArchive, LinkOption.NOFOLLOW_LINKS)) {
+            try {
+                Files.deleteIfExists(recoveryArchive);
+            } catch (IOException e) {
+                LOG.warning("Could not remove the previous BF656 updater archive", e);
+            }
+        }
+    }
+
+    /// A broken archive cannot replace a backup with a trusted manifest and a verified executable.
+    private static boolean isUsableArchive(Path source, ManifestSignatureVerifier verifier, Path scratch)
+            throws IOException {
+        try (ZipFile archive = new ZipFile(source.toFile())) {
+            @Nullable Release release = readRelease(archive, verifier);
+            return release != null && stageArchiveJar(archive, release, scratch);
+        } catch (EOFException | ZipException e) {
+            return false;
+        }
+    }
+
     /// Reuses the cached bytes when they match the current server's verified release.
-    private @Nullable Candidate stageCached(Release release, Path workingJar) {
-        if (!Files.isRegularFile(remoteArchive)) {
+    private @Nullable Candidate stageCached(Path source, Release release, Path workingJar) {
+        if (!Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)) {
             return null;
         }
-        try (ZipFile archive = new ZipFile(remoteArchive.toFile())) {
+        try (ZipFile archive = new ZipFile(source.toFile())) {
             if (!stageArchiveJar(archive, release, workingJar)) {
                 return null;
             }
             @Nullable ZipEntry manifest = archive.getEntry(MANIFEST_ENTRY);
-            if (manifest != null && manifest.getSize() <= ServerClient.MAX_MANIFEST_BYTES) {
+            if (source.equals(remoteArchive) && manifest != null && manifest.getSize() <= ServerClient.MAX_MANIFEST_BYTES) {
                 try (InputStream input = archive.getInputStream(manifest)) {
                     if (release.envelope().equals(readEnvelope(input))) {
                         return new Candidate(release.hash(), null);
@@ -289,22 +408,24 @@ final class BF656UpdaterCoreCache {
 
     /// Recognizes a private copy using the signed size, digest and required startup protocol.
     private static boolean verifyStaged(Path path, Release release) throws IOException {
-        if (Files.size(path) != release.size()
-                || !release.hash().equals(DigestUtils.digestToString("SHA-256", path))) {
-            return false;
-        }
-        verifyProtocol(path);
-        return true;
+        return Files.size(path) == release.size()
+                && release.hash().equals(DigestUtils.digestToString("SHA-256", path))
+                && supportsProtocol(path);
     }
 
     /// Prevents older standalone cores from being run as candidates and then retried after doing work.
     private static void verifyProtocol(Path path) throws IOException {
+        if (!supportsProtocol(path)) {
+            throw new IOException("BF656 updater core does not support the managed startup protocol");
+        }
+    }
+
+    /// Checks the launch protocol for a downloaded or recovered core before it can be executed.
+    private static boolean supportsProtocol(Path path) throws IOException {
         try (JarFile jar = new JarFile(path.toFile(), false)) {
             @Nullable Manifest manifest = jar.getManifest();
-            if (manifest == null || !StandaloneLaunchProtocol.VERSION.equals(
-                    manifest.getMainAttributes().getValue(StandaloneLaunchProtocol.MANIFEST_ATTRIBUTE))) {
-                throw new IOException("BF656 updater core does not support the managed startup protocol");
-            }
+            return manifest != null && StandaloneLaunchProtocol.VERSION.equals(
+                    manifest.getMainAttributes().getValue(StandaloneLaunchProtocol.MANIFEST_ATTRIBUTE));
         }
     }
 
