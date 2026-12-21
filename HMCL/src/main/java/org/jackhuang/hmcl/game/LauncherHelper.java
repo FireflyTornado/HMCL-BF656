@@ -13,6 +13,7 @@ import org.jackhuang.hmcl.auth.authlibinjector.AuthlibInjectorDownloadException;
 import org.jackhuang.hmcl.auth.offline.OfflineAccount;
 import org.jackhuang.hmcl.download.DefaultDependencyManager;
 import org.jackhuang.hmcl.download.DownloadProvider;
+import org.jackhuang.hmcl.download.InstallStage;
 import org.jackhuang.hmcl.download.game.*;
 import org.jackhuang.hmcl.java.JavaManager;
 import org.jackhuang.hmcl.java.JavaRuntime;
@@ -33,13 +34,14 @@ import org.jackhuang.hmcl.ui.construct.DialogCloseEvent;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane;
 import org.jackhuang.hmcl.ui.construct.MessageDialogPane.MessageType;
 import org.jackhuang.hmcl.ui.construct.PromptDialogPane;
-import org.jackhuang.hmcl.ui.construct.TaskExecutorDialogPane;
+import org.jackhuang.hmcl.ui.construct.TaskDialogPane;
 import org.jackhuang.hmcl.util.*;
 import org.jackhuang.hmcl.util.i18n.I18n;
 import org.jackhuang.hmcl.util.io.FileUtils;
 import org.jackhuang.hmcl.util.io.ResponseCodeException;
 import org.jackhuang.hmcl.util.platform.*;
 import org.jackhuang.hmcl.util.platform.windows.WinReg;
+import org.jackhuang.hmcl.util.platform.windows.WinRegRoot;
 import org.jackhuang.hmcl.util.versioning.GameVersionNumber;
 import org.jackhuang.hmcl.util.versioning.VersionNumber;
 import org.jetbrains.annotations.Nullable;
@@ -48,6 +50,7 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
 import java.net.SocketTimeoutException;
+import java.nio.charset.CharacterCodingException;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -72,7 +75,9 @@ import static org.jackhuang.hmcl.util.platform.SystemInfo.SYSTEM_PLATFORM;
 public final class LauncherHelper {
 
     /// The first launch stage when the instance uses the BF656 updater.
-    private static final String INSTANCE_UPDATE_STAGE = "launch.state.instance_updater";
+    private static final TaskStage INSTANCE_UPDATE_STAGE = new TaskStage.Simple("launch.state.instance_updater");
+    /// The pre-launch memory cleanup stage when enabled for this launch.
+    private static final TaskStage MEMORY_CLEANUP_STAGE = new TaskStage.Simple("launch.state.memory_cleanup");
 
     private static final String LWJGL_3_4_1_TIP = "lwjgl3.4.1-ffm";
 
@@ -103,7 +108,7 @@ public final class LauncherHelper {
         return gameInstance.getRepository();
     }
 
-    private final TaskExecutorDialogPane launchingStepsPane = new TaskExecutorDialogPane(TaskCancellationAction.NORMAL);
+    private final TaskDialogPane launchingStepsPane = new TaskDialogPane(TaskCancellationAction.NORMAL);
 
     public Account getAccount() {
         return account;
@@ -186,17 +191,18 @@ public final class LauncherHelper {
             return prepareGame.get();
         });
 
-        List<Task.StagesHint> stages = new ArrayList<>(List.of(
-                new Task.StagesHint("launch.state.java"),
-                new Task.StagesHint("launch.state.dependencies", List.of("hmcl.install.assets", "hmcl.install.libraries", "hmcl.modpack.download")),
-                new Task.StagesHint("launch.state.logging_in"),
-                new Task.StagesHint("launch.state.memory_cleanup"),
-                new Task.StagesHint("launch.state.waiting_launching")));
+        List<TaskStage.Hint> stages = new ArrayList<>(List.of(
+                new TaskStage.Hint(LaunchStage.JAVA),
+                new TaskStage.Hint(LaunchStage.DEPENDENCIES,
+                        List.of(InstallStage.ASSETS, InstallStage.LIBRARIES, InstallStage.MODPACK_DOWNLOAD)),
+                new TaskStage.Hint(LaunchStage.LOGIN),
+                new TaskStage.Hint(MEMORY_CLEANUP_STAGE),
+                new TaskStage.Hint(LaunchStage.LAUNCH)));
         if (update != null) {
-            stages.add(0, new Task.StagesHint(INSTANCE_UPDATE_STAGE));
+            stages.add(0, new TaskStage.Hint(INSTANCE_UPDATE_STAGE));
         }
         TaskExecutor executor = javaCheck
-                .thenComposeAsync(java -> Task.composeAsync(() -> {
+                .thenComposeAsync(java -> {
                     context.javaRuntime = Objects.requireNonNull(java);
                     context.javaExecutable = java.getBinary();
                     if (java.getPlatform().os() == OperatingSystem.WINDOWS
@@ -211,11 +217,11 @@ public final class LauncherHelper {
 
                     context.launchManifest = NativePatcher.patchNative(gameInstance, context.launchManifest, java, setting, javaArguments);
                     if (setting.getInheritable(GameSettings::notCheckGameProperty))
-                        return null;
+                        return Task.allOf().withStage(LaunchStage.DEPENDENCIES);
                     boolean integrityCheck = gameInstance.unmarkLaunchedAbnormally();
                     return Task.allOf(
                             dependencyManager.checkGameCompletionAsync(gameInstance, context.launchManifest, integrityCheck),
-                            Task.composeAsync(() -> {
+                            Task.composeOptionalAsync(() -> {
                                 try {
                                     @Nullable ModpackConfiguration<?> configuration =
                                             gameInstance.readModpackConfiguration();
@@ -230,7 +236,7 @@ public final class LauncherHelper {
                                     return null;
                                 }
                             }),
-                            Task.composeAsync(() -> {
+                            Task.composeOptionalAsync(() -> {
                                 if (SystemInfo.CURRENT_OS != OperatingSystem.WINDOWS
                                         || !(setting.getRenderer(gameInstance.getVersion()) instanceof Renderer.Driver renderer)
                                         || renderer.mesaDriverName() == null)
@@ -255,8 +261,8 @@ public final class LauncherHelper {
                                     return null;
                                 }
                             })
-                    );
-                }).withStage("launch.state.dependencies"))
+                    ).withStage(LaunchStage.DEPENDENCIES);
+                })
                 .thenComposeAsync(() -> new GameVerificationFixTask(gameInstance, gameInstance.getVersion(), context.launchManifest))
                 .thenComposeAsync(() -> {
                     if (setting.getInheritable(GameSettings::allowAutoAgentProperty)
@@ -280,7 +286,7 @@ public final class LauncherHelper {
                         return Task.fromCompletableFuture(future);
                     }
                 })
-                .thenComposeAsync(() -> logIn(account).withStage("launch.state.logging_in"))
+                .thenComposeAsync(() -> logIn(account).withStage(LaunchStage.LOGIN))
                 .thenComposeAsync(authInfo -> Task.supplyAsync(() -> {
                     if (scriptFile == null) {
                         MemoryCleaner.beforeLaunch(
@@ -288,7 +294,7 @@ public final class LauncherHelper {
                                 setting.getInheritable(GameSettings::memoryCleanupProfileProperty));
                     }
                     return authInfo;
-                }).withStage("launch.state.memory_cleanup"))
+                }).withStage(MEMORY_CLEANUP_STAGE))
                 .thenComposeAsync(authInfo -> Task.supplyAsync(() -> {
                     LaunchOptions.Builder launchOptionsBuilder = gameInstance.getLaunchOptions(
                             context.javaRuntime,
@@ -310,13 +316,13 @@ public final class LauncherHelper {
                             WinReg reg = WinReg.INSTANCE;
                             if (reg != null) {
                                 Object current = reg.queryValue(
-                                        WinReg.HKEY.HKEY_CURRENT_USER,
+                                        WinRegRoot.HKEY_CURRENT_USER,
                                         "Software\\Microsoft\\DirectX\\UserGpuPreferences",
                                         javaPathGpuReg
                                 );
                                 if (current == null) {
                                     boolean result = reg.setValue(
-                                            WinReg.HKEY.HKEY_CURRENT_USER,
+                                            WinRegRoot.HKEY_CURRENT_USER,
                                             "Software\\Microsoft\\DirectX\\UserGpuPreferences",
                                             javaPathGpuReg,
                                             "GpuPreference=2;"
@@ -374,10 +380,10 @@ public final class LauncherHelper {
                         });
                     }
                 }).withFakeProgress(
-                        i18n("message.doing"),
+                        new TaskName.Simple(i18n("message.doing")),
                         () -> launchingLatch.getCount() == 0, 6.95
-                ).withStage("launch.state.waiting_launching"))
-                .withStagesHints(stages)
+                ).withStage(LaunchStage.LAUNCH))
+                .withStageHints(stages)
                 .executor();
         launchingStepsPane.setExecutor(executor, false);
         executor.addTaskListener(new TaskListener() {
@@ -471,6 +477,8 @@ public final class LauncherHelper {
                                     );
 
                                     return;
+                                } else if (ex instanceof CharacterCodingException) {
+                                    message = i18n("launch.failed.character_coding");
                                 } else if (ex instanceof AccessDeniedException) {
                                     message = i18n("exception.access_denied", ((AccessDeniedException) ex).getFile());
                                 } else {
@@ -806,7 +814,7 @@ public final class LauncherHelper {
             });
         }
 
-        return task.withStage("launch.state.java");
+        return task.withStage(LaunchStage.JAVA);
     }
 
     /// Prompts for and downloads Java as a required child of this launch operation.
@@ -823,7 +831,7 @@ public final class LauncherHelper {
                     }
                     DownloadProvider downloadProvider = repository.getDependency().getDownloadProvider();
                     Controllers.taskDialog(JavaManager.getDownloadJavaTask(downloadProvider, SYSTEM_PLATFORM, javaVersion)
-                            .whenComplete(Schedulers.javafx(), (result, exception) -> {
+                            .whenCompleteAsync(Schedulers.javafx(), (result, exception) -> {
                                 if (exception == null) {
                                     future.complete(result);
                                 } else {

@@ -1,7 +1,5 @@
 import org.gradle.language.jvm.tasks.ProcessResources
-import org.gradle.api.artifacts.VersionCatalogsExtension
 import org.gradle.api.tasks.bundling.Jar
-import java.util.zip.ZipFile
 import java.net.URI
 import java.util.Properties
 import javax.imageio.ImageIO
@@ -106,45 +104,38 @@ val validateBF656Icons = tasks.register("validateBF656Icons") {
     }
 }
 
-// Exclude the dependency's original EXE resource and package a generated copy instead.
-// The dedicated configuration still follows the version in HMCL's version catalog.
-val bf656Launcher = configurations.create("bf656Launcher")
-val catalogs = extensions.getByType<VersionCatalogsExtension>()
-dependencies.add(bf656Launcher.name, catalogs.named("libs").findLibrary("hmclauncher").get())
-configurations.named("runtimeClasspath") {
-    exclude(group = "org.glavo.hmcl", module = "HMCLauncher")
-}
+// Customize the downloaded HMCLauncher-rs EXE (or HMCL_LAUNCHER_EXE override) with BF656's native icon.
+val downloadLauncherTask = tasks.named("downloadLauncher")
 val launcherOverride = providers.environmentVariable("HMCL_LAUNCHER_EXE")
 val iconScript = rootProject.file("gradle/bf656-icons.ps1")
 val nativeDirectory = layout.buildDirectory.dir("generated/bf656-native")
+val generatedLauncherExe = nativeDirectory.map { it.file("assets/HMCLauncher.exe") }
 val prepareBF656Launcher = tasks.register("prepareBF656Launcher") {
     dependsOn(validateBF656Icons)
     inputs.property("launcherOverride", launcherOverride.orElse(""))
     inputs.property("platform", System.getProperty("os.name"))
     if (launcherOverride.orNull.isNullOrBlank()) {
-        inputs.files(bf656Launcher)
+        inputs.files(downloadLauncherTask)
     } else {
         inputs.file(launcherOverride)
     }
     inputs.file(bf656Ico)
     inputs.file(iconScript)
-    outputs.dir(nativeDirectory)
+    outputs.file(generatedLauncherExe)
     doLast {
         val directory = nativeDirectory.get().asFile
         val original = directory.resolve("source/HMCLauncher.exe")
-        val generated = directory.resolve("assets/HMCLauncher.exe")
+        val generated = generatedLauncherExe.get().asFile
         original.parentFile.mkdirs()
         val override = launcherOverride.orNull
-        if (override.isNullOrBlank()) {
-            ZipFile(bf656Launcher.singleFile).use { archive ->
-                val entry = requireNotNull(archive.getEntry("assets/HMCLauncher.exe")) {
-                    "HMCLauncher dependency does not contain its native EXE"
-                }
-                archive.getInputStream(entry).use { original.writeBytes(it.readBytes()) }
-            }
+        val source = if (override.isNullOrBlank()) {
+            downloadLauncherTask.get().outputs.files.singleFile
         } else {
-            file(override).copyTo(original, overwrite = true)
+            file(override).also {
+                require(it.isFile) { "HMCL_LAUNCHER_EXE is not a file: $it" }
+            }
         }
+        source.copyTo(original, overwrite = true)
         if (System.getProperty("os.name").startsWith("Windows", ignoreCase = true)) {
             providers.exec {
                 commandLine("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
@@ -158,20 +149,7 @@ val prepareBF656Launcher = tasks.register("prepareBF656Launcher") {
         }
     }
 }
+val bf656LauncherExecutable by extra(prepareBF656Launcher.map { generatedLauncherExe.get() })
 tasks.named<ProcessResources>("processResources") {
     dependsOn(validateBF656Icons)
-    from(prepareBF656Launcher.map { nativeDirectory.get().dir("assets") }) {
-        into("assets")
-    }
-}
-// HMCL's optional native override is copied and customized above, preserving the supplied file.
-// Suppress only its original shadowJar source, so it cannot replace our generated native resource.
-tasks.named<Jar>("shadowJar") {
-    eachFile {
-        val override = launcherOverride.orNull
-        if (!override.isNullOrBlank() && path == "assets/HMCLauncher.exe"
-            && file.canonicalFile == project.file(override).canonicalFile) {
-            exclude()
-        }
-    }
 }
