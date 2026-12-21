@@ -85,7 +85,7 @@ public final class UpgradeDialog extends JFXDialogLayout {
         notes.setManaged(true);
         notes.setVisible(true);
         Task<@Nullable TextFlow> task = Task.supplyAsync(Schedulers.io(), () -> renderChangelog(remoteVersion, url));
-        task.whenComplete(Schedulers.javafx(), (@Nullable TextFlow result, @Nullable Exception exception) -> {
+        task.whenCompleteAsync(Schedulers.javafx(), (@Nullable TextFlow result, @Nullable Throwable exception) -> {
             notes.getChildren().clear();
             if (exception != null)
                 LOG.warning("Failed to load BF656 update log", exception);

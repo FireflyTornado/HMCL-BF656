@@ -5,6 +5,7 @@ import org.jackhuang.hmcl.gradle.ci.JenkinsUtils
 import org.jackhuang.hmcl.gradle.download.DownloadDependencyFile
 import org.jackhuang.hmcl.gradle.l10n.*
 import org.jackhuang.hmcl.gradle.pack.CreateDeb
+import org.jackhuang.hmcl.gradle.pack.CreateRpm
 import org.jackhuang.hmcl.gradle.pack.ReleaseType
 import org.jackhuang.hmcl.gradle.terracotta.TerracottaConfigUpgradeTask
 import org.jackhuang.hmcl.gradle.terracotta.TerracottaConfigValidateTask
@@ -32,6 +33,7 @@ val curseForgeApiKey = providers.environmentVariable("CURSEFORGE_API_KEY").getOr
 
 val launcherExe = providers.environmentVariable("HMCL_LAUNCHER_EXE").getOrElse("")
 val bf656SigningKeyLocation: Provider<String> by extra
+val bf656LauncherExecutable: Provider<RegularFile> by extra
 
 val buildNumber = providers.environmentVariable("BUILD_NUMBER").orNull?.toInt()
 if (buildNumber != null) {
@@ -67,6 +69,21 @@ val downloadAuthlibInjector = tasks.register<DownloadDependencyFile>("downloadAu
     )
 }
 
+val downloadLauncher = tasks.register<DownloadDependencyFile>("downloadLauncher") {
+    val releaseVersion = "2026.1.5"
+    sha256.set("ed944df28e1d4af9fc61235339a553534438ea6ac4f28e37762d9d1155a54d1c")
+
+    // The 32-bit x86 HMCLauncher.exe can run on Windows x86-64/arm64 platforms through WoW64 and x86 emulation,
+    // and it has been specifically adapted internally to select an appropriate Java to launch HMCL based on
+    // the system's actual architecture. Therefore, we only need to package a 32-bit x86 HMCLauncher.exe.
+    val asset = "v$releaseVersion/HMCLauncher-$releaseVersion-windows-x86.exe"
+    cachePath.set("HMCLauncher-rs/$asset")
+    setRegionalUrls(
+        "https://github.com/HMCL-dev/HMCLauncher-rs/releases/download/$asset",
+        "https://cnb.cool/HMCL-dev/HMCLauncher-rs/-/releases/download/$asset",
+    )
+}
+
 dependencies {
     implementation(project(":HMCLCore"))
     implementation(project(":HMCLBoot"))
@@ -82,10 +99,6 @@ dependencies {
     implementation(files("src/main/resources/assets/bf656/instance-updater/UpdateAgent_core.jar"))
 
     testImplementation(libs.jimfs)
-
-    if (launcherExe.isBlank()) {
-        implementation(libs.hmclauncher)
-    }
 
     embedResources(libs.lwjgl.unsafe.agent)
 }
@@ -104,6 +117,7 @@ val addOpens = listOf(
     "java.base/java.lang",
     "java.base/java.lang.reflect",
     "java.base/jdk.internal.loader",
+    "java.prefs/java.util.prefs",
     "javafx.base/com.sun.javafx.binding",
     "javafx.base/com.sun.javafx.event",
     "javafx.base/com.sun.javafx.runtime",
@@ -195,12 +209,6 @@ tasks.shadowJar {
         "Enable-Final-Field-Mutation" to "ALL-UNNAMED",
     )
 
-    if (launcherExe.isNotBlank()) {
-        into("assets") {
-            from(file(launcherExe))
-        }
-    }
-
     val jarFileProvider = jarProvider
     val keyLocationProvider = bf656SigningKeyLocation
 
@@ -225,6 +233,7 @@ tasks.processResources {
         from(createPropertiesFile.flatMap { it.destinationFile })
         from(downloadAuthlibInjector.flatMap { it.outputFile })
         from(embedResources)
+        from(bf656LauncherExecutable) { rename { "HMCLauncher.exe" } }
     }
 
     into("assets/lang") {
@@ -288,9 +297,35 @@ val makeDeb = tasks.register("makeDeb", CreateDeb::class) {
     }
 }
 
+val makeRpm = tasks.register("makeRpm", CreateRpm::class) {
+    dependsOn(makeExecutables)
+
+    val rpmProvider = jarProvider.map { resolveArtifactFile(it, "rpm") }
+    val rpmBuildTimestamp = providers.environmentVariable("SOURCE_DATE_EPOCH").map { it.toLong() }
+
+    val rpmChannel = when (versionType) {
+        "stable" -> ReleaseType.STABLE
+        "dev" -> ReleaseType.DEVELOPMENT
+        else -> ReleaseType.NIGHTLY
+    }
+
+    version.set(project.version.toString())
+    releaseType.set(rpmChannel)
+    launcherClassName.set("org.jackhuang.hmcl.Launcher")
+    buildTimestamp.set(rpmBuildTimestamp)
+    appShFile.set(layout.file(jarProvider.map { resolveArtifactFile(it, "sh") }))
+    iconFile.set(layout.projectDirectory.file("image/hmcl.png"))
+    outputFile.set(layout.file(rpmProvider))
+
+    doLast {
+        createChecksum(rpmProvider.get())
+    }
+}
+
 tasks.build {
     dependsOn(makeExecutables)
     dependsOn(makeDeb)
+    dependsOn(makeRpm)
 }
 
 fun parseToolOptions(options: String?): MutableList<String> {
